@@ -3,7 +3,8 @@
 
 为什么单独建：README / COMPARE_LINES 以前直接拿 ANCHORS 原句测语义层
 （「你让我很心寒」→ 1.00），那是自我相似度，不是泛化能力。本评测集是
-150 句真实口语改写，与 ANCHORS 零原句重叠（载入时强制校验）。
+150 句真实口语改写，与 ANCHORS 零原句重叠，与线性头的合成训练语料零重叠
+（原句相同或互为子串都算泄露；两道校验在载入时强制执行）。
 
 用法：
     python3 ood_benchmark.py                 # 双层（anchors 语义层）
@@ -52,6 +53,16 @@ def anchor_overlaps(cases: List[Dict[str, str]]) -> List[tuple]:
                 bad.append((text, anchor))
                 break
     return bad
+
+
+def training_overlaps(cases: List[Dict[str, str]]) -> List[tuple]:
+    """返回与线性头合成训练语料（train_linear_head.py）重叠的用例；空列表 = 零重叠。"""
+    try:
+        import train_linear_head as T  # noqa: PLC0415
+    except ImportError:                # 没有 numpy 的环境跑不了训练脚本
+        return []
+    texts, _labels, _groups = T._corpus()
+    return T.corpus_leaks(texts, [c["text"] for c in cases])
 
 
 def predicted_label(result) -> str:
@@ -157,6 +168,9 @@ def main(argv=None) -> int:
     overlaps = anchor_overlaps(cases)
     if overlaps:
         raise SystemExit(f"OOD 集与 ANCHORS 重叠（数据泄露）: {overlaps[:5]}")
+    train_leaks = training_overlaps(cases)
+    if train_leaks:
+        raise SystemExit(f"OOD 集与线性头训练语料重叠（数据泄露）: {train_leaks[:5]}")
     analyze = build_analyze(args.backend)
     title = "关键词层（第一层）" if args.backend == "keyword" else f"双层判定 · 语义层={args.backend}"
     report = evaluate(analyze, cases)

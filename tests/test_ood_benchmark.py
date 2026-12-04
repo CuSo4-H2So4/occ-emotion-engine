@@ -46,6 +46,18 @@ class TestOodDataset(unittest.TestCase):
         """P0-1 的核心断言：与 ANCHORS 不许有任何原句/子串重叠。"""
         self.assertEqual(B.anchor_overlaps(CASES), [])
 
+    def test_zero_overlap_with_training_corpus(self):
+        """V2 复审 P0-1 补漏：与线性头的合成训练语料也要零重叠（原句相同或互为子串都算）。
+
+        旧断言只查了 ANCHORS。实际排查发现训练种子句里有 4 句与 OOD 原句完全相同、
+        35 句是 OOD 句子的子串（见 train_linear_head.py 的改写记录）。
+        """
+        try:
+            import train_linear_head  # noqa: F401
+        except ImportError:
+            self.skipTest("需要 numpy（训练脚本依赖）")
+        self.assertEqual(B.training_overlaps(CASES), [])
+
     def test_no_duplicate_sentences(self):
         texts = [c["text"] for c in CASES]
         self.assertEqual(len(texts), len(set(texts)))
@@ -78,6 +90,10 @@ class TestOodMetrics(unittest.TestCase):
         for tag, floor in floors.items():
             got = self.report["per_tag"][tag]["acc"]
             self.assertGreaterEqual(got, floor, f"{tag} 准确率 {got:.2f} < {floor}")
+
+    def test_positive_recall_floor(self):
+        """V2 复审：正向召回曾只有 0.62（含否定字的夸奖被判负）。下限 0.75。"""
+        self.assertGreaterEqual(self.report["per_class"]["positive"]["recall"], 0.75)
 
     def test_never_rewards_neutral_with_positive(self):
         """中性句被当成正面夸奖是最伤的错（无端涨好感），必须很低。"""

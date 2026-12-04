@@ -1,16 +1,27 @@
 {
   "model": "BAAI/bge-small-zh-v1.5",
   "dim": 512,
-  "threshold": 0.29,
-  "val_behaviour_acc": 0.839,
-  "n_train": 779,
-  "per_class_recall": {
-    "positive": 0.7083,
-    "negative": 1.0,
-    "compassion": 1.0,
-    "neutral": 1.0,
-    "sarcasm": 0.75
+  "threshold": 0.48,
+  "temperature": 0.56,
+  "oof_behaviour_acc": 0.8365,
+  "oof_threshold_plateau": [
+    0.45,
+    0.5
+  ],
+  "oof_ece": {
+    "T=1": 0.0743,
+    "T=0.56": 0.0079
   },
-  "trained_at": "2026-12-04T16:53:21",
-  "weights_bytes": 12468
+  "min_threshold": 0.45,
+  "folds": 5,
+  "n_train": 893,
+  "per_class_recall": {
+    "positive": 0.9429,
+    "negative": 0.9351,
+    "compassion": 0.9886,
+    "neutral": 0.9829,
+    "sarcasm": 0.9469
+  },
+  "trained_at": "2026-12-04T19:07:57",
+  "weights_bytes": 13318
 }
