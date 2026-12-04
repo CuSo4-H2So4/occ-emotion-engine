@@ -8,6 +8,13 @@ OCC 认知情感模型 × 工程控制论 融合架构的 Python 实现。
 用法：
     python3 occ_engine_demo.py              # 交互模式
     python3 occ_engine_demo.py --demo       # 自动演示脚本
+    python3 occ_engine_demo.py --compare    # 关键词层 vs 双层判定对照表
+
+极性判定是双层的（见 semantic_polarity.py）：
+    ① 关键词快速通道（纯标准库，零依赖）
+    ② 语义层：fastembed + BAAI/bge-small-zh-v1.5 本地向量相似度（可选，装了才有；
+       未安装/加载失败自动降级为纯关键词）。环境变量 OCC_SEMANTIC=0 关闭，
+       OCC_SEMANTIC_THRESHOLD=0.65 调阈值。
 
 设计来源：
     - Ortony-Clore-Collins 认知情感模型（OCC, 1988）
@@ -15,8 +22,21 @@ OCC 认知情感模型 × 工程控制论 融合架构的 Python 实现。
 """
 
 import math
+import os
 import sys
 import time
+
+# 语义层（第二层，可选）：fastembed 未安装时 import 失败 → 纯关键词兜底，零依赖照常运行
+try:
+    from semantic_polarity import (  # type: ignore
+        DEFAULT_THRESHOLD as SEMANTIC_DEFAULT_THRESHOLD,
+        SemanticPolarity,
+        build_vocabulary,
+    )
+except ImportError:  # pragma: no cover - 取决于运行环境
+    SEMANTIC_DEFAULT_THRESHOLD = 0.70
+    SemanticPolarity = None
+    build_vocabulary = None
 
 
 # ============================================================
@@ -207,10 +227,14 @@ def pid_feedback(state, polarity, valence_effect, compassion=False):
     state.last_u = u
     state.affection = max(-100, min(100, state.affection + delta))
     # 依恋度双向漂移（慢变量）
+    #   ↑ 好感度持续高位 → 缓慢上升
+    #   ↓ 只在「真实负向」(u < -0.2 且不是共情场景) 且好感度低位时才下降，幅度减半
+    #   中性/任务轮：依恋完全不动——依恋是日级关系基底，不该被每轮低好感抽血
+    real_negative = u < -0.2 and not compassion
     if state.affection > 55:
         state.attachment = min(100, state.attachment + 0.05)
-    elif state.affection < 45:
-        state.attachment = max(0, state.attachment - 0.05)
+    elif state.affection < 45 and real_negative:
+        state.attachment = max(0, state.attachment - 0.025)
 
 
 # ============================================================
@@ -243,35 +267,181 @@ def arbitrate(state):
 
 POSITIVE_PHRASES = ["真好", "太好了", "好棒", "好喜欢", "真棒", "厉害", "爱你", "想你",
                     "谢谢", "辛苦了", "乖", "可爱", "聪明", "漂亮", "帅", "谢谢您", "好厉害",
-                    "不错", "真不错"]
+                    "不错", "真不错",
+                    # 本体同步：口语正向表达（来自真实对话）
+                    "贴心", "抱抱", "亲亲", "摸摸", "开心", "高兴", "宝贝", "宝宝", "宠",
+                    "干得好", "可以啊", "靠谱", "给力", "牛", "成了", "成功", "搞定",
+                    "好使", "好用", "有戏", "太对了", "多谢"]
 NEGATIVE_PHRASES = ["不好", "不对", "不行", "废物", "闭嘴", "滚蛋", "讨厌", "恨你",
-                    "气死", "烦死", "别烦", "别吵", "不想理", "丢人", "不喜欢", "不理你", "滚"]
+                    "气死", "烦死", "别烦", "别吵", "不想理", "丢人", "不喜欢", "不理你", "滚",
+                    # 本体同步：真实对话里的不满表达
+                    "失望", "批评", "骂", "冷漠", "冷淡", "敷衍", "没用", "垃圾",
+                    "嫌弃", "恶心", "丢脸", "烂", "有病", "讨厌你", "不像你", "变味",
+                    "答非所问", "没听懂", "重说", "不靠谱", "又错", "又忘", "气人",
+                    "不好用", "不如原来", "退步", "越来越差", "差劲",
+                    # 主人的困境词本身是负极性（VA 走负 → 关心），但走共情不罚
+                    "难过", "伤心", "难受", "委屈", "疲惫"]
 # 2026-08-26 修复：亲昵/宠溺骂词（笨蛋/白痴/蠢货等）已移出负面表——
 # 亲密关系中这类词多是甜蜜打闹，不是真凶；原表把它们判成负面，
 # 会让好感度在熟悉的打闹里越聊越冷（现场修复：主人说"越聊越冷淡"）。
 NEGATION_WORDS = ["不", "没", "别", "不许", "不要", "懒得", "不想"]
+# 轻微不满（纠正/提醒）单独计权 0.4：不该和"废物"同档打满
+MILD_NEGATIVE_WORDS = ["不是这样", "不该这样", "没做到", "我说了", "你经常", "还没好吗",
+                       "咋不", "你是不是", "又来了"]
 # 共情场景：主人表露自身困境 → 引擎的负面情感是对主人的关心，不伤好感度（共情不罚）。
 # 与之相对的"对主人的反感"（生气/不满/厌恶）仍会扣好感度，保持"真凶就掉"的非对称。
-COMPASSION_KEYWORDS = ["难过", "伤心", "累", "辛苦", "忙", "压力", "倒霉", "难受", "糟糕"]
+COMPASSION_KEYWORDS = ["难过", "伤心", "累", "辛苦", "太忙", "忙不过来", "压力", "倒霉", "难受", "糟糕",
+                       "头疼", "委屈", "疲惫", "心累", "哭", "困", "饿", "烦心事"]
+# 任务语境中和表：技术故障语境下负面词指向"机器/代码"而不是"AI 这个人"，
+# 命中 2 个以上技术词 → 视为中性任务轮，负面清零、正面减半。
+TASK_NEUTRAL_WORDS = ["报错", "错误", "蓝屏", "卡死", "死机", "崩溃", "崩了", "坏了", "坏掉",
+                      "失败", "不稳定", "有问题", "出问题", "不生效", "打不开", "连不上",
+                      "重启", "固件", "驱动", "配置", "日志", "端口", "报错码",
+                      "bug", "error", "fail", "exception", "traceback", "又蓝", "又卡"]
+_TASK_NEUTRAL_HITS = 2          # 中和阈值：技术词密度 ≥2 才中和
+_NEGATIVE_WEIGHT = 1.2          # 负向计权：同等条件下负面比正面重（非对称反馈的第一道）
+_MILD_NEGATIVE_WEIGHT = 0.4
 
 
-def polarity_of(text):
-    """返回 -1~1 的极性分（负面词表驱动 + 否定词处理）"""
-    score = 0.0
+def keyword_polarity(text):
+    """第一层——关键词快速通道。返回 (极性分 -1~1, 诊断 dict)。
+
+    诊断 dict: pos/neg 原始计数、task_hits 技术词命中数、neutralized 是否被任务语境中和。
+    """
+    t = (text or "").lower()
+    pos = 0.0
+    neg = 0.0
     for p in POSITIVE_PHRASES:
-        if p in text:
+        if p in t:
             # 检查前面是否有否定词（"不错"是正面词，不受"不"否定影响）
-            idx = text.find(p)
-            prefix = text[max(0, idx - 2):idx]
+            idx = t.find(p)
+            prefix = t[max(0, idx - 2):idx]
             # 否定词只作用于"好/棒/喜欢/想/理"等可被否定的词
             if any(n in prefix for n in NEGATION_WORDS) and p not in ("不错", "真不错"):
-                score -= 1
+                neg += 1                      # "不想你" = 负面，不是「负数的正面」
             else:
-                score += 1
+                pos += 1
     for n in NEGATIVE_PHRASES:
-        if n in text:
-            score -= 1
-    return max(-1.0, min(1.0, score / 2.0))
+        if n in t:
+            neg += 1
+    for n in MILD_NEGATIVE_WORDS:
+        if n in t:
+            neg += _MILD_NEGATIVE_WEIGHT
+    task_hits = sum(1 for w in TASK_NEUTRAL_WORDS if w in t)
+    neutralized = False
+    if task_hits >= _TASK_NEUTRAL_HITS and neg > 0:
+        # 任务语境中和：负面词说的是机器不是人 → 负面清零，正面减半
+        neg = 0.0
+        pos = pos // 2 if pos > 0 else pos
+        neutralized = True
+    if pos == 0 and neg == 0:
+        return 0.0, {"pos": pos, "neg": neg, "task_hits": task_hits, "neutralized": neutralized}
+    total = pos + neg
+    if total <= 0:
+        score = -1.0 if neg > 0 else 0.0
+    else:
+        # 分母下限 2.0：单个负面词不直接打满 -1.0，连骂叠加才逼近 -1.0
+        score = (pos - neg * _NEGATIVE_WEIGHT) / max(2.0, total)
+    return max(-1.0, min(1.0, score)), {"pos": pos, "neg": neg, "task_hits": task_hits,
+                                         "neutralized": neutralized}
+
+
+def polarity_of(text, semantic=None):
+    """双层极性判定，返回 -1~1。等价于 analyze_polarity(text, semantic).polarity。
+
+    semantic: None → 用全局默认语义层（可用则用，不可用自动降级）
+              False → 强制纯关键词
+              SemanticPolarity 实例 → 指定语义层
+    """
+    return analyze_polarity(text, semantic=semantic).polarity
+
+
+class PolarityResult:
+    """双层判定结果。
+
+    polarity      极性分 -1~1
+    layer         命中层：keyword / semantic / none
+    hit           语义层命中详情（SemanticHit）或 None
+    is_compassion 主人在表露自身困境（共情不罚）
+    """
+
+    def __init__(self, polarity, layer, hit, is_compassion, detail):
+        self.polarity = polarity
+        self.layer = layer
+        self.hit = hit
+        self.is_compassion = is_compassion
+        self.detail = detail
+
+
+def analyze_polarity(text, semantic=None):
+    """双层判定：① 关键词快速通道命中即返回；② 未命中 → 语义层兜底。"""
+    text = text or ""
+    score, detail = keyword_polarity(text)
+    is_compassion = any(k in text.lower() for k in COMPASSION_KEYWORDS)
+    if score != 0.0 or is_compassion or detail["neutralized"]:
+        # 关键词命中 / 共情关键词 / 任务语境已中和 → 不再进语义层
+        return PolarityResult(score, "keyword" if score != 0.0 else "none", None, is_compassion, detail)
+
+    # 第二层：语义层只在关键词层零命中时介入（省算力，且关键词层优先级更高）
+    #   semantic=False → 调用方明确要求纯关键词
+    if semantic is False:
+        return PolarityResult(0.0, "none", None, False, detail)
+    if semantic is None:
+        semantic = get_semantic_layer()
+    if semantic is None:
+        return PolarityResult(0.0, "none", None, False, detail)
+
+    hit = semantic.score(text)
+    if hit is None:
+        return PolarityResult(0.0, "none", None, False, detail)
+    # 极性词表陷阱的语义版：文本带否定词却语义判正（"一点都称不上贴心"）→ 保守不采信
+    if hit.label == "positive" and any(n in text for n in NEGATION_WORDS):
+        return PolarityResult(0.0, "none", None, False, detail)
+    # 任务语境中和：负面/困境语义落在技术故障语境 → 视为中性任务轮
+    if hit.label != "positive" and detail["task_hits"] >= _TASK_NEUTRAL_HITS:
+        detail["neutralized"] = True
+        return PolarityResult(0.0, "none", None, False, detail)
+    return PolarityResult(hit.polarity, "semantic", hit, hit.is_compassion, detail)
+
+
+# ------------------------------------------------------------------
+# 语义层单例（懒加载；可配置开关）
+#   环境变量 OCC_SEMANTIC=0            → 关闭语义层（纯关键词）
+#   环境变量 OCC_SEMANTIC_THRESHOLD     → 覆盖相似度阈值（如 0.65）
+# ------------------------------------------------------------------
+_semantic_layer = None
+_semantic_layer_initialized = False
+
+
+def semantic_enabled():
+    return os.environ.get("OCC_SEMANTIC", "1") not in ("0", "false", "off", "no")
+
+
+def get_semantic_layer():
+    """返回全局语义层单例；未安装 fastembed / 已关闭 → None（纯关键词）。"""
+    global _semantic_layer, _semantic_layer_initialized
+    if _semantic_layer_initialized:
+        if _semantic_layer is None or _semantic_layer.state == "unavailable":
+            return None
+        return _semantic_layer
+    _semantic_layer_initialized = True
+    if SemanticPolarity is None or build_vocabulary is None:
+        print("[occ] 语义层模块不可用，纯关键词模式", file=sys.stderr)
+        return None
+    if not semantic_enabled():
+        return None
+    threshold = float(os.environ.get("OCC_SEMANTIC_THRESHOLD", SEMANTIC_DEFAULT_THRESHOLD))
+    _semantic_layer = SemanticPolarity(
+        build_vocabulary(include_anchors=True),
+        threshold=threshold)
+    return _semantic_layer
+
+
+def reset_semantic_layer():
+    """重置单例（配置变更/测试用）。"""
+    global _semantic_layer, _semantic_layer_initialized
+    _semantic_layer = None
+    _semantic_layer_initialized = False
 
 
 # ============================================================
@@ -281,18 +451,25 @@ def polarity_of(text):
 class EmotionEngine:
     """OCC 情感引擎主类：一句话进来，情感状态 + 行为输出"""
 
-    def __init__(self, character_name="AI", attachment=50, affection=60):
+    def __init__(self, character_name="AI", attachment=50, affection=60, semantic=None):
+        """semantic: None → 用全局语义层（默认）；False → 纯关键词；实例 → 指定语义层。"""
         self.state = EmotionState(attachment, affection)
         self.character = character_name
+        self.semantic = semantic
+        self.last_polarity = None      # 上一轮的 PolarityResult（调试/可视化用）
 
     def process(self, user_text):
         """处理用户输入，返回 (情感标签, 行为描述, 状态摘要)"""
         st = self.state
 
-        # 1. 极性分析 → 事件评价输入
-        polarity = polarity_of(user_text)
-        # 共情场景检测：主人表露自身困境（难过/累/压力大等）→ 引擎共情不罚
-        is_compassion = any(k in user_text for k in COMPASSION_KEYWORDS)
+        # 1. 双层极性判定 → 事件评价输入
+        #    ① 关键词快速通道 → ② 语义层（fastembed 向量相似度）兜底
+        result = analyze_polarity(user_text, semantic=self.semantic)
+        self.last_polarity = result
+        polarity = result.polarity            # 给情感评价用（共情场景仍走负 → Distress）
+        # 共情场景：主人表露自身困境（难过/累/顶不住…）→ 共情不罚——
+        # 负面情绪是对主人的关心，不扣好感（下面第 5 步把 PID 输入钳到 ≥0）
+        is_compassion = result.is_compassion
 
         # 2. 三层评价（演示：按输入关键词触发不同评价类型）
         if any(k in user_text for k in ["期待", "希望", "答应", "说好"]):
@@ -328,15 +505,32 @@ class EmotionEngine:
                 st.valence = max(-1.0, min(1.0, st.valence + va2[0]))
                 st.arousal = max(0.0, min(1.0, st.arousal + va2[1]))
 
-        # 5. PID 反馈（有升有降；共情场景不罚）
-        pid_feedback(st, polarity, va[0] * 0.8, compassion=is_compassion)
+        # 5. PID 反馈（有升有降；共情场景不罚：极性输入钳到 ≥0）
+        pid_feedback(st, max(polarity, 0.0) if is_compassion else polarity,
+                     va[0] * 0.8, compassion=is_compassion)
 
         # 6. 行为仲裁
         labels, behavior, intimacy = arbitrate(st)
 
         summary = (f"[{self.character}] 好感={st.affection:+.1f} 依恋={st.attachment:.1f} "
-                   f"V={st.valence:+.2f} A={st.arousal:.2f}")
+                   f"V={st.valence:+.2f} A={st.arousal:.2f} "
+                  f"极性={_fmt_polarity(result)}")
         return labels, behavior, summary, intimacy
+
+
+def _fmt_polarity(result):
+    """把判定结果压成一行可读文本（演示/调试用）。"""
+    if result.layer == "semantic" and result.hit is not None:
+        tag = "共情" if result.hit.is_compassion else "语义"
+        return f"{result.polarity:+.2f}（{tag}层←『{result.hit.entry}』{result.hit.similarity:.2f}）"
+    if result.layer == "keyword":
+        tag = "关键词" + ("·中和" if result.detail.get("neutralized") else "")
+        return f"{result.polarity:+.2f}（{tag}层）"
+    if result.detail.get("neutralized"):
+        return " 0.00（关键词层·任务语境中和）"
+    if result.is_compassion:
+        return f"{result.polarity:+.2f}（关键词层·共情）"
+    return " 0.00（未命中）"
 
 
 # ============================================================
@@ -352,7 +546,39 @@ DEMO_LINES = [
     ("哼，你真讨厌，我不想理你了", "生气/凶"),
     ("对不起，我说错话了", "道歉"),
     ("明天带你去玩，说好了！", "希望兑现"),
+    ("我有点顶不住了", "表露困境（语义层共情）"),
+    ("你让我很心寒", "换个措辞的凶（语义层）"),
 ]
+
+# --compare 用：同一句话分别走纯关键词 / 双层，直观看到语义层补上了什么
+COMPARE_LINES = [
+    "你真讨厌，我不想理你了",     # 关键词层直接命中
+    "你让我很心寒",               # 关键词层 0 → 语义层负面
+    "你搁这儿糊弄我呢",           # 关键词层 0 → 语义层负面
+    "一点用都没有",               # 关键词层 0 → 语义层负面
+    "我有点顶不住了",             # 关键词层 0 → 语义层共情（不罚好感）
+    "可算是弄好了",               # 关键词层 0 → 语义层正面
+    "Python 报错了端口连不上，这垃圾服务又不稳定",   # 关键词层负面 → 任务语境中和
+    "今天天气不错呢",             # 两层都认得出（关键词优先）
+    "你好呀",                     # 两层都不触发
+]
+
+
+def run_compare():
+    """双层判定对照表：关键词层 vs 关键词+语义层。"""
+    print("=" * 72)
+    print("双层极性判定对照 — ① 关键词层  vs  ② 关键词层 + 语义层（fastembed）")
+    print("=" * 72)
+    semantic = get_semantic_layer()
+    print(f"语义层: {'已启用（首次判定时懒加载）' if semantic else 'unavailable（纯关键词）'}\n")
+    print(f"{'输入':<26}{'① 关键词层':<18}{'② 双层':<34}")
+    print("-" * 72)
+    for text in COMPARE_LINES:
+        kw = analyze_polarity(text, semantic=False)
+        both = analyze_polarity(text, semantic=semantic)
+        kw_s = f"{kw.polarity:+.2f}" + ("（中和）" if kw.detail.get("neutralized") else "")
+        print(f"{text:<24}{kw_s:<18}{_fmt_polarity(both):<34}")
+    print("=" * 72)
 
 
 def run_demo():
@@ -360,6 +586,8 @@ def run_demo():
     print("OCC Emotion Engine — 自动演示")
     print("=" * 60)
     engine = EmotionEngine("AI-chan")
+    sem = get_semantic_layer()
+    print(f"语义层: {'已启用（懒加载）' if sem else 'unavailable（纯关键词模式）'}\n")
     for text, note in DEMO_LINES:
         labels, behavior, summary, intimacy = engine.process(text)
         print(f"\n【{note}】{text}")
@@ -371,7 +599,8 @@ def run_demo():
     print("演示结束。观察要点：")
     print("1. 夸奖 → 好感上升；凶 → 好感下降（非对称反馈，降得更多）")
     print("2. 期待 → Hope；兑现 → Satisfaction；爽约 → Disappointment")
-    print("3. 依恋度随长期互动漂移（慢变量）")
+    print("3. 依恋度随长期互动漂移（慢变量）；中性/共情轮依恋不动")
+    print("4. 换个措辞的凶、没说出口的累 → 关键词层认不出，语义层补上")
     print("=" * 60)
 
 
@@ -396,5 +625,7 @@ def run_interactive():
 if __name__ == "__main__":
     if "--demo" in sys.argv:
         run_demo()
+    elif "--compare" in sys.argv:
+        run_compare()
     else:
         run_interactive()
