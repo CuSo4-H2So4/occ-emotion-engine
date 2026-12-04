@@ -134,8 +134,13 @@ def build_analyze(backend: str):
         from linear_polarity import LinearPolarity
         layer = LinearPolarity()
         return lambda text: E.analyze_polarity(text, semantic=layer)
-    E.reset_semantic_layer()
-    layer = E.get_semantic_layer()
+    if backend == "anchors":
+        # 显式构造锚点层：不能走 get_semantic_layer()，那里默认 auto 会挑线性头
+        from semantic_polarity import SemanticPolarity, build_vocabulary
+        layer = SemanticPolarity(build_vocabulary())
+    else:
+        E.reset_semantic_layer()
+        layer = E.get_semantic_layer()
     if layer is None:
         raise SystemExit("语义层不可用（需要 fastembed + 本地 bge 模型）")
     return lambda text: E.analyze_polarity(text, semantic=layer)
