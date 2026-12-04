@@ -12,9 +12,12 @@ OCC 认知情感模型 × 工程控制论 融合架构的 Python 实现。
 
 极性判定是双层的（见 semantic_polarity.py）：
     ① 关键词快速通道（纯标准库，零依赖）
-    ② 语义层：fastembed + BAAI/bge-small-zh-v1.5 本地向量相似度（可选，装了才有；
-       未安装/加载失败自动降级为纯关键词）。环境变量 OCC_SEMANTIC=0 关闭，
-       OCC_SEMANTIC_THRESHOLD=0.65 调阈值。
+    ② 语义层：fastembed + BAAI/bge-small-zh-v1.5 本地向量（可选，装了才有；
+       未安装/加载失败自动降级为纯关键词）。两个可热切换的后端：
+         锚点最近邻 SemanticPolarity（OCC_SEMANTIC_BACKEND=anchors）
+         线性分类头   LinearPolarity  （OCC_SEMANTIC_BACKEND=linear，auto 时有权重即默认）
+       环境变量 OCC_SEMANTIC=0 关闭；OCC_SEMANTIC_THRESHOLD 覆盖阈值
+       （锚点层是余弦相似度，线性头是 softmax 置信度，两者边界语义一致：恰好等于阈值不算命中）。
 
 设计来源：
     - Ortony-Clore-Collins 认知情感模型（OCC, 1988）
@@ -273,7 +276,11 @@ POSITIVE_PHRASES = ["真好", "太好了", "好棒", "好喜欢", "真棒", "厉
                     # 本体同步：口语正向表达（来自真实对话）
                     "贴心", "抱抱", "亲亲", "摸摸", "开心", "高兴", "宝贝", "宝宝", "宠",
                     "干得好", "可以啊", "靠谱", "给力", "牛", "成了", "成功", "搞定",
-                    "好使", "好用", "有戏", "太对了", "多谢"]
+                    "好使", "好用", "有戏", "太对了", "多谢",
+                    # V2 复审（正向召回）：含否定字的夸奖、叹服、托付类口语
+                    "多亏",          # 多亏了你 / 多亏有你
+                    "真有一套",      # 服了你了，真有一套
+                    "我放心"]        # 你办事我放心（「别人我都不放心」不连续匹配，不受影响）
 NEGATIVE_PHRASES = ["不好", "不对", "不行", "废物", "闭嘴", "滚蛋", "讨厌", "恨你",
                     "气死", "烦死", "别烦", "别吵", "不想理", "丢人", "不喜欢", "不理你", "滚",
                     # 本体同步：真实对话里的不满表达
@@ -317,7 +324,9 @@ SELF_DEPRECATION_RE = re.compile(
 
 # 高危中文反讽构式（阻止关键词层/语义层把反讽判成正向）
 SARCASM_RE = re.compile(
-    r"(可真是.{0,4}(谢谢|厉害|行|棒|聪明|贴心)|好一个.{1,6}|谢谢您嘞|算你狠|真是太.{1,4}了[吧啊呢])"
+    r"(可真是.{0,4}(谢谢|厉害|行|棒|聪明|贴心)|好一个.{1,6}|谢谢您嘞|算你狠|真是太.{1,4}了[吧啊呢]"
+    # V2 复审：明褒实贬的固定构式（「厉害」/「辛苦了」/「感谢」被这些后件反转为挖苦）
+    r"|越帮越忙|添乱|这都能(搞|弄|整)?错|整不会了|你开心就好|感谢(到|得)想(打人|骂人)|辛苦你了呢)"
 )
 
 # 高危单字的上下文守卫（等效「词边界」）
@@ -336,6 +345,26 @@ _PHRASE_GUARDS = {
     "困": r"(?<!贫)(?<!围)困(?!难|扰|惑|住|乏)",
     "哭": r"哭(?!笑不得|丧)",
 }
+
+
+# 否定词的作用域（否定「负面词」）：「这次总算没让我失望」是夸奖，不是批评。
+#   仅当 否定词 与 负面词 之间只有连接成分（让/叫/使/人称/有点…）时才翻转：
+#     没让我失望 ✓   没有让人失望 ✓   并不失望 ✓
+#     你让我很失望 ✗（否定词不在作用域内）  并不好 ✗（「不好」自身以否定词开头）
+#   「别」不计入：「别让我失望」是警告、「别丢人」是嗔怪，都不是夸奖。
+_NEGATION_SCOPE_LINKERS = "让叫使令人我你他她它感觉得有到点太再也会"
+_NEGATED_BY = ("不", "没")
+
+
+def _is_negated_negative(text: str, start: int, phrase: str) -> bool:
+    """负面词 phrase 在 text[start:] 处是否被前面的否定词否定（见上方作用域规则）。"""
+    if phrase[0] in "不没别":
+        return False
+    window = text[max(0, start - 4):start]
+    i = len(window)
+    while i > 0 and window[i - 1] in _NEGATION_SCOPE_LINKERS:
+        i -= 1
+    return i > 0 and window[i - 1] in _NEGATED_BY
 
 
 def _compile_phrase_table(phrases):
@@ -367,8 +396,13 @@ def keyword_polarity(text):
             neg += 1                      # "不想你" = 负面，不是「负数的正面」
         else:
             pos += 1
-    for _n, pattern in _NEGATIVE_PATTERNS:
-        if pattern.search(t):
+    for phrase, pattern in _NEGATIVE_PATTERNS:
+        m = pattern.search(t)
+        if m is None:
+            continue
+        if _is_negated_negative(t, m.start(), phrase):
+            pos += 1                      # 「没让我失望」：负面被否定 → 记一笔正面
+        else:
             neg += 1
     for n in MILD_NEGATIVE_WORDS:
         if n in t:
@@ -441,7 +475,12 @@ def _is_compassion_text(text: str) -> bool:
 
 
 def analyze_polarity(text, semantic=None):
-    """双层判定：① 关键词快速通道；② 语义层兜底（关键词零命中或仅命中共情/中和时）。"""
+    """双层判定：① 关键词快速通道；② 语义层兜底（关键词零命中或仅命中共情/中和时）。
+
+    短路规则只有一条：第一层给出非零极性就不进语义层（任务语境中和成 0 的除外）。
+    所以「关键词层 0.00 → 语义层 −0.62」是正常路径，不是绕过短路：
+    第一层认不出的句子（包括自贬句），由语义层估强度，再由自贬守卫决定是否记作共情。
+    """
     text = text or ""
     score, detail = keyword_polarity(text)
     is_self_dep = _is_self_deprecation(text)
@@ -480,6 +519,8 @@ def analyze_polarity(text, semantic=None):
     # 仅命中共情关键词（«我好累»、«压力好大»）而语义层未命中：
     # 给默认负向共情极性，否则 keyword 层 0.0 + 短路会让 VA 纹丝不动（共情吞极性）
     if is_compassion:
+        # 注意：这不是词表命中（原始关键词分是 0），是「只有共情词」时的默认极性
+        detail["compassion_default"] = True
         return PolarityResult(-0.5, "keyword", None, True, detail)
 
     return PolarityResult(0.0, "none", None, False, detail)
@@ -489,7 +530,7 @@ def analyze_polarity(text, semantic=None):
 # 语义层单例（懒加载；可配置开关）
 #   环境变量 OCC_SEMANTIC=0            → 关闭语义层（纯关键词）
 #   环境变量 OCC_SEMANTIC_THRESHOLD     → 覆盖相似度阈值（如 0.65，非法值回退默认）
-#   环境变量 OCC_SEMANTIC_BACKEND       → anchors（默认）/ linear（线性分类头）
+#   环境变量 OCC_SEMANTIC_BACKEND       → auto（默认：有权重走 linear，否则 anchors）/ anchors / linear
 # ------------------------------------------------------------------
 _semantic_layer = None
 _semantic_layer_initialized = False
@@ -648,6 +689,8 @@ def _fmt_polarity(result):
     if result.layer == "keyword":
         if result.detail.get("neutralized"):
             return " 0.00（关键词层·任务语境中和）"
+        if result.detail.get("compassion_default"):
+            return f"{result.polarity:+.2f}（仅共情词·默认极性，非词表命中）"
         if result.is_compassion:
             return f"{result.polarity:+.2f}（关键词层·共情）"
         return f"{result.polarity:+.2f}（关键词层）"
@@ -683,9 +726,9 @@ COMPARE_LINES = [
     "别在这儿应付差事了行不行",     # 关键词层命中「不行」→ 负面（快速通道）
     "跟你聊天真舒服",               # 关键词层 0 → 语义层正面
     "最近天天加班，整个人快散架了", # 关键词层 0 → 语义层共情（不罚好感）
-    "我真是太笨了，这点小事都能搞砸", # 自贬重路由：负向 VA，好感不罚
+    "我真是太笨了，这点小事都能搞砸", # 自贬句：关键词分 0 → 进语义层；弃权则落共情默认值，好感不罚
     "我可真是谢谢你了啊",           # 反讽构式拦截，不许加好感
-    "Docker 容器一直 OOM 崩溃，这破镜像真坑",  # 技术任务语境中和
+    "Docker 容器一直 OOM 崩溃，这破镜像真坑",  # 技术语境：两层都不给极性
     "这个配置项一般写在哪",         # 两层都不触发（中性）
 ]
 
@@ -702,7 +745,11 @@ def run_compare():
     for text in COMPARE_LINES:
         kw = analyze_polarity(text, semantic=False)
         both = analyze_polarity(text, semantic=semantic)
-        kw_s = f"{kw.polarity:+.2f}" + ("（中和）" if kw.detail.get("neutralized") else "")
+        kw_s = f"{kw.polarity:+.2f}"
+        if kw.detail.get("neutralized"):
+            kw_s += "（中和）"
+        elif kw.detail.get("compassion_default"):
+            kw_s += "（共情默认值）"     # 不是词表命中：纯关键词模式下「只有共情词」的兜底极性
         print(f"{text:<24}{kw_s:<18}{_fmt_polarity(both):<34}")
     print("=" * 72)
 
