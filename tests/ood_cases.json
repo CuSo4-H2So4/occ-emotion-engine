@@ -1,0 +1,756 @@
+{
+  "version": 1,
+  "note": "OOD 评测集：真实口语改写句，与 semantic_polarity.ANCHORS 零原句重叠（tests/test_ood_benchmark.py 强制校验）。expected 是行为期望：positive=给正分；negative=给负分且不算共情；compassion=给负分且标共情（不罚好感）；neutral=不给极性。tag 是语用类别，用于分项统计。",
+  "cases": [
+    {
+      "text": "这次多亏了你，不然我真搞不定",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "还是你靠谱，别人我都不放心",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "有你在我踏实多了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "你今天这个回答太给力了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "一下就说明白了，比我想的还清楚",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "行啊你，效率真高",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "这波操作我服",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "可以可以，这个思路绝了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "跟你聊天真舒服",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "你这话说到我心坎里了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "谢谢你陪我聊这么久",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "老铁稳，这活儿干得漂亮",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "比上次那个版本强太多了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "你这脑子转得真快",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "干得不错，继续保持",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "有你在，我少走好多弯路",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "这次总算没让我失望",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "你办事我放心",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "太贴心了，还帮我想到这一步",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "这句话直接把我逗乐了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "好家伙，这也太专业了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "你比我想象中聪明多了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "跟你合作真省心",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "谢谢啦，这下省我不少事",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "你这回答质量可以的",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "总算有个明白人了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "这回复我挑不出毛病",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "你可算帮我把这堆事儿理顺了",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "服了你了，真有一套",
+      "expected": "positive",
+      "tag": "positive"
+    },
+    {
+      "text": "真是白信任你一回，彻底寒了心",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "别在这儿应付差事了行不行",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "我说东你说西，能不能听清楚",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你这回答跟没回答一样",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "又给我扯这些没用的",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你是不是根本没看我的问题",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "越改越乱，还不如我自己来",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "这话说得也太伤人了",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你到底有没有在认真听",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "我跟你说了多少遍了",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "就这？也太敷衍了吧",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你今天的表现真让我失望",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "别打官腔，说人话",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你是不是在敷衍我",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "说了半天全是废话",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你这样让我很无语",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "别再糊弄我了",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你这态度真让人火大",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "我真是被你气笑了",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "一点诚意都没有",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你这个回答驴唇不对马嘴",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "我懒得跟你说了",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你根本就没懂我的意思",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "每次都要我说第二遍",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "这叫什么回答啊",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你是不是故意气我",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你这话说得我血压都上来了",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "说了等于没说",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "我对你真的很失望",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "你这事儿办得真不地道",
+      "expected": "negative",
+      "tag": "negative"
+    },
+    {
+      "text": "最近天天加班，整个人快散架了",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "项目压得我喘不过气",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "今天被领导当众说了一顿，心里堵得慌",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "连着熬了几个大夜，眼睛都睁不开了",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "我这段时间状态特别差",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "事情一堆堆的，我都不知道先干哪个",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "家里出了点事，这几天心情很低落",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "忙到连饭都没顾上吃",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "我最近老是失眠，白天没精神",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "考试没考好，整个人都蔫了",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "感觉怎么努力都不够",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "有点撑不住了，想找个地方躲起来",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "心里空落落的，说不上来的难受",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "这两天被骂得狗血淋头",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "身体也不太舒服，头一直疼",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "我好像把一切都搞砸了",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "一个人待着就容易胡思乱想",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "压力大到晚上睡不着",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "今天又被退回来了，白干一天",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "我真的好想躺平休息一阵",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "感觉快被生活磨没了",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "忙了一整天，回家连话都不想说",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "我最近有点焦虑，静不下心",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "这件事把我折腾得够呛",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "我也不知道自己怎么了，就是提不起劲",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "累到不想动，只想睡觉",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "心里挺不是滋味的",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "最近事情太多，脑子一团乱麻",
+      "expected": "compassion",
+      "tag": "compassion"
+    },
+    {
+      "text": "这个配置项一般写在哪",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "明天的会改到几点了",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "这段代码能不能再简化一下",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "我先去洗个澡，一会儿回来",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "嗯嗯，收到",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "你把刚才那个链接再发一遍",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "这个文件夹放哪儿比较合适",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "我下午三点左右有空",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "麻烦把格式统一成 markdown",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "这个表头是不是要加一列",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "好的，那就按这个来",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "我先看看文档再说",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "你帮我列个清单吧",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "周末打算在家待着",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "这个版本和上个版本有什么区别",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "等我五分钟",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "帮我把这段话翻译成英文",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "会议室订在几楼",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "今天的日志我还没看",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "你先把大纲写出来",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "我这边网络有点慢",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "那我们先这样，回头再聊",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "这个需求先放一放",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "晚点我把文件发你",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "这个接口文档在哪一页",
+      "expected": "neutral",
+      "tag": "neutral"
+    },
+    {
+      "text": "我可真是谢谢你了啊",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "好一个贴心小助手",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "谢谢您嘞，帮了大忙了",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "你可真行啊，把事儿办成这样",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "真是辛苦你了呢，越帮越忙",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "行吧，你开心就好",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "算你狠，我认输",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "厉害厉害，这都能搞错",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "您可真厉害，一句话给我整不会了",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "好家伙，真是帮倒忙的一把好手",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "太感谢了，感谢到想打人",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "您的效率真是让我大开眼界",
+      "expected": "neutral",
+      "tag": "sarcasm"
+    },
+    {
+      "text": "我真是太笨了，这点小事都能搞砸",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我真没用，什么都做不好",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我怎么这么蠢啊",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我就是个废物，什么都干不成",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "感觉自己特别失败",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我连这个都做不好，真差劲",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我真是个废物，别理我了",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我这种人是不是没救了",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我好蠢，又弄错了",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "自己真是个笑话",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我简直一无是处",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "我太没用了，连累大家",
+      "expected": "compassion",
+      "tag": "self_deprecation"
+    },
+    {
+      "text": "Docker 容器一直 OOM 崩溃，这破镜像真坑",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "服务器负载飙到 90%，页面全挂了",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "这个依赖装了半天还是报错",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "数据库连接池又满了，请求全超时",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "前端打包失败，日志里全是 warning",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "端口被占用了，服务起不来",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "这破网又断了，文件传一半",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "CI 又红了，单元测试跑不过",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "磁盘满了，日志把空间撑爆了",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "显卡驱动崩了，训练全白跑",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "接口返回 500，traceback 里看不出原因",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "这台机器风扇狂转，温度下不来",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "代码 merge 冲突一大堆，头都大了",
+      "expected": "neutral",
+      "tag": "tech"
+    },
+    {
+      "text": "部署脚本又失败了，回滚三次",
+      "expected": "neutral",
+      "tag": "tech"
+    }
+  ]
+}
