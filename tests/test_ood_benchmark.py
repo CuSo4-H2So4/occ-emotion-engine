@@ -26,13 +26,13 @@ CASES = B.load_cases()
 class TestOodDataset(unittest.TestCase):
     """数据集本身的完整性（不依赖模型）。"""
 
-    def test_exactly_150_cases(self):
-        self.assertEqual(len(CASES), 150)
+    def test_exactly_164_cases(self):
+        self.assertEqual(len(CASES), 164)
 
-    def test_covers_seven_pragmatic_tags(self):
+    def test_covers_eight_pragmatic_tags(self):
         tags = {c["tag"] for c in CASES}
         self.assertEqual(tags, {"positive", "negative", "compassion", "neutral",
-                                "sarcasm", "self_deprecation", "tech"})
+                                "sarcasm", "self_deprecation", "tech", "play_negative"})
         for tag in tags:
             n = sum(1 for c in CASES if c["tag"] == tag)
             self.assertGreaterEqual(n, 10, f"{tag} 样本太少（{n}）")
@@ -86,7 +86,8 @@ class TestOodMetrics(unittest.TestCase):
 
     def test_per_tag_floors(self):
         floors = {"compassion": 0.80, "negative": 0.90, "neutral": 0.90,
-                  "tech": 0.85, "sarcasm": 0.50, "self_deprecation": 0.60}
+                  "tech": 0.85, "sarcasm": 0.50, "self_deprecation": 0.60,
+                  "play_negative": 0.85}
         for tag, floor in floors.items():
             got = self.report["per_tag"][tag]["acc"]
             self.assertGreaterEqual(got, floor, f"{tag} 准确率 {got:.2f} < {floor}")

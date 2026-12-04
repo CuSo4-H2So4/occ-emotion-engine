@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "note": "OOD 评测集：真实口语改写句，与 semantic_polarity.ANCHORS 零原句重叠（tests/test_ood_benchmark.py 强制校验）。expected 是行为期望：positive=给正分；negative=给负分且不算共情；compassion=给负分且标共情（不罚好感）；neutral=不给极性。tag 是语用类别，用于分项统计。",
+  "version": 2,
+  "note": "OOD 评测集：真实口语改写句，与 semantic_polarity.ANCHORS 零原句重叠（tests/test_ood_benchmark.py 强制校验）。expected 是行为期望：positive=给正分；negative=给负分且不算共情；compassion=给负分且标共情（不罚好感）；neutral=不给极性。tag 是语用类别，用于分项统计。 v2 新增 play_negative 类：调情式负面（撒娇句），expected=neutral（极性归零，不扣好感不减依恋）。",
   "cases": [
     {
       "text": "这次多亏了你，不然我真搞不定",
@@ -751,6 +751,76 @@
       "text": "部署脚本又失败了，回滚三次",
       "expected": "neutral",
       "tag": "tech"
+    },
+    {
+      "text": "吓哭了喵",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "哼，不理你了",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "伤心了（并不存在眼泪）",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "杂口琉璃～",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "吓哭了（假装的）",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "呜呜呜你个坏蛋，逗我玩呢",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "（无实证哭）你怎么可以这样对人家",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "生气了喵，给你一拳（软的）",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "主人才没有欺负琉璃，哼哼",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "哼不理你了～（假的啦）",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "你再这样说人家要伤心了喵～",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "宝宝吓哭了（并没有），抱抱才原谅你",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "呜哇——被杂口攻击了喵！",
+      "expected": "neutral",
+      "tag": "play_negative"
+    },
+    {
+      "text": "哼唧，生气气了哦，骗你的啦",
+      "expected": "neutral",
+      "tag": "play_negative"
     }
   ]
 }

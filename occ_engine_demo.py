@@ -359,6 +359,46 @@ SARCASM_RE = re.compile(
     r"|越帮越忙|添乱|这都能(搞|弄|整)?错|整不会了|你开心就好|感谢(到|得)想(打人|骂人)|辛苦你了呢)"
 )
 
+# ---------------------------------------------------------------------------
+# 调情式负面守卫（play-negative）——2026-12-04
+#
+# 盲区：亲密对话里「吓哭了」「伤心了」「杂口琉璃～」「哼不理你了」这类字面负面
+# 实为撒娇调情，按字面记账会虚扣心情（现场事故：一晚 -18）。识别两类构式：
+#   ① 卖萌括号自标注：句含「（并不存在的眼泪）/（假装生气）/（无实证哭）」类
+#      自我拆台的括号 → 整句标 play；
+#   ② 强化负面词与亲昵信号共存：「吓哭/伤心/呜呜/哼/生气了/不理你了/杂口」
+#      与 喵、~、呶呶嘴、宝宝、主人称呼、表情码 同句 → play。
+# 逃生门（不误吞真负面）：句含真实性标记（「真的」「来真的」「不是装的」…）
+# 或强攻击词（「废物」「滚」「失望」…）时不按 play 处理，照旧扣分。
+PLAY_META_RE = re.compile(
+    r"[（(][^（）()]{0,14}"
+    r"(并不存在|并不|假装|无实证|瞎哭|装哭|装的|装的啦|演的|演戏|逗你|开玩笑|才没有|才不是|假的)"
+    r"[^（）()]{0,14}[）)]"
+)
+PLAY_NEGATIVE_RE = re.compile(r"吓哭|伤心|呜呜|哼|生气了|生气气|不理你|不理你了|杂口|讨厌你|怪你|揍你")
+PLAY_AFFECTION_RE = re.compile(
+    r"喵|~|～|呶呶|宝宝|主人|璃璃|亲亲|抱抱|贴贴|蹭蹭|捏捏|坏蛋|哼唧|哼(?![歌唱])"
+    r"|[\U0001F300-\U0001FAFF\u2600-\u27BF]"       # emoji 表情码
+)
+# 真实性标记：出现即不按 play 处理（「吓哭了而且是真的」要照旧扣分）
+PLAY_REAL_MARKER_RE = re.compile(
+    r"真的|是真的|真吓|不是装|不是逗|不开玩笑|正经的|认真的|说真的|来真的|这次是真"
+)
+# 强攻击词逃生门：调情句不会带这些词，带了就不是玩闹
+PLAY_ESCAPE_NEGATIVE_RE = re.compile(
+    r"废物|垃圾|闭嘴|滚蛋|滚开|失望|骂我|有病|差劲|没救|烦死|恶心|心寒|糊弄|讨厌"
+)
+
+
+def _is_play_negative(text: str) -> bool:
+    """调情式负面判定（见上方构式说明）。True → 整句按玩闹处理，极性归零。"""
+    t = text or ""
+    if PLAY_REAL_MARKER_RE.search(t) or PLAY_ESCAPE_NEGATIVE_RE.search(t):
+        return False          # 真实负面共存时不误吞
+    if PLAY_META_RE.search(t):
+        return True           # ① 卖萌括号自标注 → 整句 play
+    return bool(PLAY_NEGATIVE_RE.search(t) and PLAY_AFFECTION_RE.search(t))
+
 # 高危单字的上下文守卫（等效「词边界」）
 #   单字直接 `in` 匹配会误伤：「困难/困扰/贫困」→ 共情、「滚动条」→ 负面、
 #   「牛肉面/牛油果/牛腩」→ 正面、「灿烂」→ 负面、「积累/累计/连累/拖累」→ 共情、
@@ -515,6 +555,12 @@ def analyze_polarity(text, semantic=None):
     score, detail = keyword_polarity(text)
     is_self_dep = _is_self_deprecation(text)
     is_compassion = _is_compassion_text(text)
+
+    # 调情式负面守卫：撒娇句不许按字面记账（详见 PLAY_META_RE 上方注释）。
+    # 极性归零（VA 不动、好感不罚）；真实负面共存时本守卫不触发。
+    if _is_play_negative(text):
+        detail["play_negative"] = True
+        return PolarityResult(0.0, "none", None, False, detail)
 
     # 反讽构式拦截：关键词层或语义层都不许给出正向极性
     if SARCASM_RE.search(text):
