@@ -213,9 +213,39 @@ def appraise_object(state, appealingness, is_core=False):
 # 4. PID 反馈控制器（非对称：有升必须有降）
 # ============================================================
 
+# 单轮好感变化上限
+_AFFECTION_MAX_DELTA = 2.0
+# PID 增益
+_KP, _KI, _KD = 3.0, 0.3, 5.0
+# 负向放大系数（非对称反馈：凶一次比夸一次掉得多）
+_NEG_AMP = 1.5
+# 负向惩罚的 tanh 增益。越大，曲线越陡、越早逼近上限
+_NEG_TANH_GAIN = 0.5
+# 负向「满量程」= 极性 −1.0（首次，last_u=0）且落 Distress 档时的 magnitude：
+#   1.5 × (Kp·1.0·0.4 + Kd·1.0·0.02) + |−0.45×1.5|×0.8×1.0 = 1.5 × 1.30 + 0.54 = 2.49
+_NEG_FULL_SCALE = 2.49
+
+
+def negative_penalty(polarity, d_term, valence_effect):
+    """负向输入 → 单轮好感扣分幅度（0 ~ 2.0），tanh 软限幅。
+
+    旧实现：线性 delta ×1.5 后硬 clamp 到 ±2.0。Distress 档的 VA 效应是常数（−0.54），
+    不随强弱变化，于是 −0.60 就已经 1.98、直接撞墙 2.0，与重度恶语（−1.00）扣得一样重。
+    新实现：
+        magnitude = 1.5 × (P 项 + D 项) + |VA 效应| × |极性|     ← VA 效应按强弱加权，梯度不被压平
+        扣分     = 2.0 × tanh(gain × magnitude / 满量程) / tanh(gain)
+    归一化后 −1.0（首次）恰好扣满 −2.00，且任何输入都不超过上限。单轮实测：
+        极性 −0.30 → −0.64    −0.60 → −1.26    −0.67（语义层）→ −1.40    −1.00 → −2.00
+    """
+    p_and_d = _KP * abs(polarity) * 0.4 + _KD * abs(d_term) * 0.02
+    magnitude = _NEG_AMP * p_and_d + abs(valence_effect) * abs(polarity)
+    ratio = min(1.0, magnitude / _NEG_FULL_SCALE)
+    return _AFFECTION_MAX_DELTA * math.tanh(_NEG_TANH_GAIN * ratio) / math.tanh(_NEG_TANH_GAIN)
+
+
 def pid_feedback(state, polarity, valence_effect, compassion=False):
-    """PID 简化式 + 非对称反馈（负向放大 ×1.5）"""
-    Kp, Ki, Kd = 3.0, 0.3, 5.0
+    """PID 简化式 + 非对称反馈（负向放大 ×1.5，tanh 软限幅到 −2.0）"""
+    Kp, Ki, Kd = _KP, _KI, _KD
     u = polarity
     # 积分项（演示简化：本回合不累积历史，实际场景可累计长期偏差）
     integral = 0.0
@@ -225,10 +255,10 @@ def pid_feedback(state, polarity, valence_effect, compassion=False):
     if compassion and valence_effect < 0:
         valence_effect = 0.0
     delta = Kp * u * 0.4 + Ki * integral + Kd * d_term * 0.02 + valence_effect
-    # 非对称：负向放大 1.5 倍
+    # 非对称：负向放大 1.5 倍 + tanh 软限幅（见 negative_penalty）
     if delta < 0:
-        delta *= 1.5
-    delta = max(-2.0, min(2.0, delta))
+        delta = -negative_penalty(u, d_term, valence_effect)
+    delta = max(-_AFFECTION_MAX_DELTA, min(_AFFECTION_MAX_DELTA, delta))
     state.last_u = u
     state.affection = max(-100, min(100, state.affection + delta))
     # 依恋度双向漂移（慢变量）
