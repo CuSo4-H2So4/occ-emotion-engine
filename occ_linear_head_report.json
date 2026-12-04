@@ -1,0 +1,16 @@
+{
+  "model": "BAAI/bge-small-zh-v1.5",
+  "dim": 512,
+  "threshold": 0.29,
+  "val_behaviour_acc": 0.839,
+  "n_train": 779,
+  "per_class_recall": {
+    "positive": 0.7083,
+    "negative": 1.0,
+    "compassion": 1.0,
+    "neutral": 1.0,
+    "sarcasm": 0.75
+  },
+  "trained_at": "2026-12-04T16:53:21",
+  "weights_bytes": 12468
+}
