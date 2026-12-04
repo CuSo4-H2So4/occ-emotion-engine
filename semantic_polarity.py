@@ -10,15 +10,20 @@ embed 成向量，输入文本向量化后与词表算余弦相似度，超阈�
   - 延迟加载：构造函数不做任何重活，第一次 score() 才加载模型
   - 优雅降级：fastembed 未安装 / 模型加载失败 → 打一次日志，之后永远返回
     None，调用方自动退回纯关键词；绝不抛异常拖垮情感引擎主链
-  - 离线可用：HF_HUB_OFFLINE=1，模型走本地缓存（模型缓存目录显式指定，
-    因为 TMPDIR 被改掉时 fastembed 的默认缓存目录会跟着跑偏）
+  - 离线可用：模型走本地缓存（模型缓存目录显式指定，因为 TMPDIR 被改掉时
+    fastembed 的默认缓存目录会跟着跑偏）。本模块不再设置 HF_HUB_OFFLINE；
+    需要完全离线请自己 export HF_HUB_OFFLINE=1
   - 词表向量磁盘缓存：词表不变就不重新 embed
 
 依赖（可选）：fastembed、numpy。两者缺失时本模块仍可 import，只是不可用。
 
+组合关系：向量化本身在 bge_encoder.BgeEncoder（无状态，只管模型懒加载、锁、embed）；
+本类只负责「词表向量 + 余弦最近邻」，线性分类头 linear_polarity.LinearPolarity 组合的是
+同一个编码器——两个后端平等，互不碰对方的私有字段。
+
 用法：
     from semantic_polarity import SemanticPolarity, build_vocabulary
-    sem = SemanticPolarity(build_vocabulary(), threshold=0.60)
+    sem = SemanticPolarity(build_vocabulary(), threshold=0.70)
     hit = sem.score("我有点顶不住了")
     if hit: print(hit.label, hit.polarity, hit.similarity)
 """
@@ -28,7 +33,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +40,32 @@ from typing import Any, Dict, List, Optional, Sequence
 
 logger = logging.getLogger("occ.semantic")
 
-DEFAULT_MODEL = "BAAI/bge-small-zh-v1.5"
+
+def _import_bge_encoder() -> Any:
+    """导入同目录的 bge_encoder。
+
+    先走常规 import；失败再按文件路径加载——插件不一定把本目录放进 sys.path
+    （它会用 spec_from_file_location 单独加载本文件），常规导入在那条路径上必然失败。
+    """
+    import importlib.util  # noqa: PLC0415
+    try:
+        import bge_encoder  # noqa: PLC0415
+        return bge_encoder
+    except ImportError:
+        pass
+    path = Path(__file__).resolve().with_name("bge_encoder.py")
+    spec = importlib.util.spec_from_file_location("occ_bge_encoder", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法加载 {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_bge = _import_bge_encoder()
+BgeEncoder = _bge.BgeEncoder
+DEFAULT_MODEL = _bge.DEFAULT_MODEL
+DEFAULT_MAX_CHARS = _bge.DEFAULT_MAX_CHARS
 DEFAULT_THRESHOLD = 0.70          # 标定：中性短句噪声区 <0.70（"。。"=0.667、"困死了"=0.698），真命中 ≥0.74
 DEFAULT_MARGIN = 0.03          # 胜出类至少要比次高类高这么多（防「你好呀」被夸奖类吸走）
 DEFAULT_MAX_CHARS = 256        # 输入截断：极性判定只看开头，省算力
@@ -114,7 +143,7 @@ class SemanticPolarity:
                  threshold: float = DEFAULT_THRESHOLD, model: str = DEFAULT_MODEL,
                  model_cache_dir: Optional[str] = None, margin: float = DEFAULT_MARGIN,
                  vector_cache_dir: Optional[str] = None,
-                 max_chars: int = DEFAULT_MAX_CHARS):
+                 max_chars: int = DEFAULT_MAX_CHARS, encoder: Any = None):
         if set(vocabulary) != set(CLASSES):
             raise ValueError(f"vocabulary 必须恰好包含四类: {CLASSES}")
         self.vocabulary = {k: [str(x).strip() for x in v if str(x).strip()] for k, v in vocabulary.items()}
@@ -127,15 +156,13 @@ class SemanticPolarity:
         self.margin = float(margin)      # 曾经被下面的 self.margin = margin 覆盖成字符串
         self.model_name = model
         self.max_chars = int(max_chars)
-        # 模型缓存目录（fastembed 的 cache_dir）：默认 ~/.cache/fastembed，
-        # 可被 FASTEMBED_CACHE_PATH / OCC_SEMANTIC_MODEL_CACHE 覆盖
-        self._model_cache_dir = (
-            model_cache_dir or os.environ.get("OCC_SEMANTIC_MODEL_CACHE")
-            or os.environ.get("FASTEMBED_CACHE_PATH")
-            or os.path.join(os.path.expanduser("~"), ".cache", "fastembed"))
+        # 编码器只管「模型懒加载 + 锁 + embed」，可以与线性分类头共享同一个实例
+        self._encoder = encoder or BgeEncoder(model, enabled=enabled, model_cache_dir=model_cache_dir,
+                                              max_chars=self.max_chars)
         # 词表向量缓存目录：默认跟模型缓存放一起
+        self._model_cache_dir = self._encoder.cache_dir   # 词表向量缓存默认落在模型缓存旁边
         self._vector_cache_dir = vector_cache_dir or self._model_cache_dir
-        self._model: Any = None
+        self._model: Any = None            # 就绪后指向编码器的模型对象
         self._vectors: Any = None          # {cls: normalized ndarray [n, dim]}
         self._np: Any = None
         self._lock = threading.RLock()
@@ -190,17 +217,11 @@ class SemanticPolarity:
             return True
 
     def _load(self) -> None:
-        try:
-            import numpy as np  # noqa: PLC0415
-            from fastembed import TextEmbedding  # noqa: PLC0415
-        except ImportError as exc:
-            raise RuntimeError(f"依赖缺失（pip install fastembed）: {exc}") from exc
-
-        self._np = np
-        # 不再 setdefault("HF_HUB_OFFLINE", "1")：那会污染同进程其它 HuggingFace 消费者，
-        # 并让首次安装、本地尚无模型缓存的新用户第一次运行必然失败（永久降级）。
-        # 需要离线时由用户显式 export HF_HUB_OFFLINE=1，fastembed 会命中本地缓存。
-        self._model = TextEmbedding(self.model_name, cache_dir=self._model_cache_dir)
+        # 模型加载、HF_HUB_OFFLINE 不污染、缓存目录都在 BgeEncoder 里；这里只管词表向量。
+        if not self._encoder.ensure_ready():
+            raise RuntimeError(f"编码器不可用: {self._encoder.unavailable_reason}")
+        self._np = self._encoder.np
+        self._model = self._encoder.model
 
         cached = self._load_vector_cache()
         if cached is not None:
@@ -208,8 +229,7 @@ class SemanticPolarity:
             return
         vecs: Dict[str, Any] = {}
         for cls in CLASSES:
-            entries = self.vocabulary[cls]
-            vecs[cls] = self._normalize(np.array([v for v in self._model.embed(entries)]))
+            vecs[cls] = self._normalize(self._np.array(self._encoder.embed_documents(self.vocabulary[cls])))
         self._vectors = vecs
         self._save_vector_cache(vecs)
 
@@ -253,8 +273,11 @@ class SemanticPolarity:
 
     # ------------------------------------------------------------------ 判定
     def _embed_query(self, text: str) -> Any:
-        vec = next(iter(self._model.query_embed([text])))
-        return self._normalize(vec.reshape(1, -1))[0]
+        # 持编码器的锁做推理：与线性头共享同一个模型对象时，onnx 调用必须串行
+        model = self._model if self._model is not None else self._encoder.model
+        with self._encoder.lock:
+            vec = next(iter(model.query_embed([text])))
+        return self._normalize(self._np.asarray(vec).reshape(1, -1))[0]
 
     def score(self, text: str) -> Optional[SemanticHit]:
         """返回最像的语义类命中；未超阈值 / 未启用 / 不可用 / 纯符号 → None。
@@ -305,4 +328,4 @@ class SemanticPolarity:
 
 
 __all__ = ["SemanticPolarity", "SemanticHit", "build_vocabulary", "ANCHORS", "CLASSES",
-           "DEFAULT_MODEL", "DEFAULT_THRESHOLD"]
+           "DEFAULT_MODEL", "DEFAULT_THRESHOLD", "BgeEncoder"]
