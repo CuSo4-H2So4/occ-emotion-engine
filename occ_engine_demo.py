@@ -491,6 +491,9 @@ class EmotionEngine:
         # 3. 汇入 VA 空间（负向增量放大 1.5 倍，与 PID 非对称一致——凶比夸影响大）
         if va[0] < 0:
             va = (va[0] * 1.5, va[1] * 1.2)
+        if is_compassion:
+            # 共情场景是「心疼」不是「炸毛」：唤起度按 0.3 走（低唤起 → 落在 Distress 区）
+            va = (va[0], va[1] * 0.3)
         st.valence = max(-1.0, min(1.0, st.valence + va[0]))
         st.arousal = max(0.0, min(1.0, st.arousal + va[1]))
         st.decay(0.5)  # 模拟 30 秒衰减
