@@ -23,7 +23,9 @@ OCC 认知情感模型 × 工程控制论 融合架构的 Python 实现。
 
 import math
 import os
+import re
 import sys
+import threading
 import time
 
 # 语义层（第二层，可选）：fastembed 未安装时 import 失败 → 纯关键词兜底，零依赖照常运行
@@ -302,6 +304,49 @@ _TASK_NEUTRAL_HITS = 2          # 中和阈值：技术词密度 ≥2 才中和
 _NEGATIVE_WEIGHT = 1.2          # 负向计权：同等条件下负面比正面重（非对称反馈的第一道）
 _MILD_NEGATIVE_WEIGHT = 0.4
 
+# 伪否定白名单：这些「否定词」只是构式的一部分，不表达否定语义。
+# 不剔除会把「不愧是你」「没想到你这么靠谱」「别客气，帮大忙了」误杀成 0。
+PSEUDO_NEGATIONS = ("不愧", "没想到", "别客气", "不用谢", "不得不说", "不错", "真不错", "没得说")
+
+# 自贬模式：第一人称 + 负面自我评价，且句中没有指向 AI 的「你」→ 路由到 compassion
+# （VA 走负、好感不罚）。否则「我真没用」会被「没用」判成对 AI 的攻击。
+SELF_DEPRECATION_RE = re.compile(
+    r"(我|自己)(真是|是真的|真的|真|好|太|就是|就是个|简直|感觉自己|觉得自己).{0,4}"
+    r"(没用|废物|垃圾|笨|蠢|差劲|不行|糟糕|丢人|搞砸|失败|一无是处)"
+)
+
+# 高危中文反讽构式（阻止关键词层/语义层把反讽判成正向）
+SARCASM_RE = re.compile(
+    r"(可真是.{0,4}(谢谢|厉害|行|棒|聪明|贴心)|好一个.{1,6}|谢谢您嘞|算你狠|真是太.{1,4}了[吧啊呢])"
+)
+
+# 高危单字的上下文守卫（等效「词边界」）
+#   单字直接 `in` 匹配会误伤：「困难/困扰/贫困」→ 共情、「滚动条」→ 负面、
+#   「牛肉面/牛油果/牛腩」→ 正面、「灿烂」→ 负面、「积累/累计/连累/拖累」→ 共情、
+#   「哭笑不得」→ 共情、「元帅/统帅」→ 正面、「乖张」→ 正面。
+# 其余词条仍走字面匹配（逐字复查过：中文没有空格，正则 \b 在这里不可靠）。
+_PHRASE_GUARDS = {
+    "牛": r"牛(?!肉|油|奶|排|仔|皮|逼|蛙|柳|腩|筋|骨|杂)",
+    "乖": r"乖(?!张)",
+    "宠": r"宠(?!物)",
+    "帅": r"(?<![统元])帅",
+    "滚": r"滚(?!动|筒|珠|轴|轮|屏|雪球)",
+    "烂": r"(?<!灿)烂",
+    "累": r"(?<!积)(?<!牵)(?<!拖)(?<!连)(?<!受)累",
+    "困": r"(?<!贫)(?<!围)困(?!难|扰|惑|住|乏)",
+    "哭": r"哭(?!笑不得|丧)",
+}
+
+
+def _compile_phrase_table(phrases):
+    """把词表编译成 (原文, 正则)；高危单字带上下文守卫，其余按字面转义。"""
+    return [(p, re.compile(_PHRASE_GUARDS.get(p) or re.escape(p))) for p in phrases]
+
+
+_POSITIVE_PATTERNS = _compile_phrase_table(POSITIVE_PHRASES)
+_NEGATIVE_PATTERNS = _compile_phrase_table(NEGATIVE_PHRASES)
+_COMPASSION_PATTERNS = _compile_phrase_table(COMPASSION_KEYWORDS)
+
 
 def keyword_polarity(text):
     """第一层——关键词快速通道。返回 (极性分 -1~1, 诊断 dict)。
@@ -311,18 +356,19 @@ def keyword_polarity(text):
     t = (text or "").lower()
     pos = 0.0
     neg = 0.0
-    for p in POSITIVE_PHRASES:
-        if p in t:
-            # 检查前面是否有否定词（"不错"是正面词，不受"不"否定影响）
-            idx = t.find(p)
-            prefix = t[max(0, idx - 2):idx]
-            # 否定词只作用于"好/棒/喜欢/想/理"等可被否定的词
-            if any(n in prefix for n in NEGATION_WORDS) and p not in ("不错", "真不错"):
-                neg += 1                      # "不想你" = 负面，不是「负数的正面」
-            else:
-                pos += 1
-    for n in NEGATIVE_PHRASES:
-        if n in t:
+    for p, pattern in _POSITIVE_PATTERNS:
+        m = pattern.search(t)
+        if m is None:
+            continue
+        # 检查前面是否有否定词（"不错"是正面词，不受"不"否定影响）
+        prefix = t[max(0, m.start() - 2):m.start()]
+        # 否定词只作用于"好/棒/喜欢/想/理"等可被否定的词
+        if any(n in prefix for n in NEGATION_WORDS) and p not in ("不错", "真不错"):
+            neg += 1                      # "不想你" = 负面，不是「负数的正面」
+        else:
+            pos += 1
+    for _n, pattern in _NEGATIVE_PATTERNS:
+        if pattern.search(t):
             neg += 1
     for n in MILD_NEGATIVE_WORDS:
         if n in t:
@@ -373,75 +419,146 @@ class PolarityResult:
         self.detail = detail
 
 
+def _is_self_deprecation(text: str) -> bool:
+    """第一人称自贬（«我真没用»）且没有指向 AI 的第二人称攻击 → 走共情通道。"""
+    return bool(SELF_DEPRECATION_RE.search(text or "")) and "你" not in (text or "")
+
+
+def _has_real_negation(text: str) -> bool:
+    """剔除伪否定（不愧/没想到/别客气…）后，是否还有真正的否定词。"""
+    cleaned = text or ""
+    for phrase in PSEUDO_NEGATIONS:
+        cleaned = cleaned.replace(phrase, "")
+    return any(n in cleaned for n in NEGATION_WORDS)
+
+
+def _is_compassion_text(text: str) -> bool:
+    """共情场景：自身困境词 / 自贬（『我真没用』不是对 AI 的攻击）。"""
+    t = (text or "").lower()
+    if _is_self_deprecation(t):
+        return True
+    return any(pattern.search(t) for _k, pattern in _COMPASSION_PATTERNS)
+
+
 def analyze_polarity(text, semantic=None):
-    """双层判定：① 关键词快速通道命中即返回；② 未命中 → 语义层兜底。"""
+    """双层判定：① 关键词快速通道；② 语义层兜底（关键词零命中或仅命中共情/中和时）。"""
     text = text or ""
     score, detail = keyword_polarity(text)
-    is_compassion = any(k in text.lower() for k in COMPASSION_KEYWORDS)
-    if score != 0.0 or is_compassion or detail["neutralized"]:
-        # 关键词命中 / 共情关键词 / 任务语境已中和 → 不再进语义层
-        return PolarityResult(score, "keyword" if score != 0.0 else "none", None, is_compassion, detail)
+    is_self_dep = _is_self_deprecation(text)
+    is_compassion = _is_compassion_text(text)
 
-    # 第二层：语义层只在关键词层零命中时介入（省算力，且关键词层优先级更高）
-    #   semantic=False → 调用方明确要求纯关键词
-    if semantic is False:
-        return PolarityResult(0.0, "none", None, False, detail)
-    if semantic is None:
-        semantic = get_semantic_layer()
-    if semantic is None:
+    # 反讽构式拦截：关键词层或语义层都不许给出正向极性
+    if SARCASM_RE.search(text):
+        detail["sarcasm_blocked"] = True
         return PolarityResult(0.0, "none", None, False, detail)
 
-    hit = semantic.score(text)
-    if hit is None:
-        return PolarityResult(0.0, "none", None, False, detail)
-    # 极性词表陷阱的语义版：文本带否定词却语义判正（"一点都称不上贴心"）→ 保守不采信
-    if hit.label == "positive" and any(n in text for n in NEGATION_WORDS):
-        return PolarityResult(0.0, "none", None, False, detail)
-    # 任务语境中和：负面/困境语义落在技术故障语境 → 视为中性任务轮
-    if hit.label != "positive" and detail["task_hits"] >= _TASK_NEUTRAL_HITS:
-        detail["neutralized"] = True
-        return PolarityResult(0.0, "none", None, False, detail)
-    return PolarityResult(hit.polarity, "semantic", hit, hit.is_compassion, detail)
+    if score != 0.0 or detail["neutralized"]:
+        # 自贬句若第一层判负 → 重路由为共情（VA 走负，好感不罚）
+        if is_self_dep and score < 0:
+            return PolarityResult(score, "keyword", None, True, detail)
+        return PolarityResult(
+            score, "keyword" if score != 0.0 else "none", None, is_compassion, detail
+        )
+
+    # 第二层：语义层兜底（即使命中共情关键词但 score == 0，也放行语义层估强度）
+    hit = None
+    if semantic is not False:
+        layer = get_semantic_layer() if semantic is None else semantic
+        if layer is not None:
+            hit = layer.score(text)
+
+    if hit is not None:
+        if hit.label == "positive" and _has_real_negation(text):
+            return PolarityResult(0.0, "none", None, is_compassion, detail)
+        if hit.label != "positive" and detail["task_hits"] >= _TASK_NEUTRAL_HITS:
+            detail["neutralized"] = True
+            return PolarityResult(0.0, "none", None, False, detail)
+        # 自贬句语义层若误判 negative，也强制转 compassion，且不扣好感
+        final_compassion = hit.is_compassion or is_compassion
+        return PolarityResult(hit.polarity, "semantic", hit, final_compassion, detail)
+
+    # 仅命中共情关键词（«我好累»、«压力好大»）而语义层未命中：
+    # 给默认负向共情极性，否则 keyword 层 0.0 + 短路会让 VA 纹丝不动（共情吞极性）
+    if is_compassion:
+        return PolarityResult(-0.5, "keyword", None, True, detail)
+
+    return PolarityResult(0.0, "none", None, False, detail)
 
 
 # ------------------------------------------------------------------
 # 语义层单例（懒加载；可配置开关）
 #   环境变量 OCC_SEMANTIC=0            → 关闭语义层（纯关键词）
-#   环境变量 OCC_SEMANTIC_THRESHOLD     → 覆盖相似度阈值（如 0.65）
+#   环境变量 OCC_SEMANTIC_THRESHOLD     → 覆盖相似度阈值（如 0.65，非法值回退默认）
+#   环境变量 OCC_SEMANTIC_BACKEND       → anchors（默认）/ linear（线性分类头）
 # ------------------------------------------------------------------
 _semantic_layer = None
 _semantic_layer_initialized = False
+_semantic_lock = threading.RLock()
 
 
 def semantic_enabled():
     return os.environ.get("OCC_SEMANTIC", "1") not in ("0", "false", "off", "no")
 
 
+def _env_threshold():
+    """阈值的环境变量解析：非法字符串安全回退默认值，绝不抛异常拖垮主链。"""
+    raw = os.environ.get("OCC_SEMANTIC_THRESHOLD")
+    try:
+        return float(raw) if raw is not None else SEMANTIC_DEFAULT_THRESHOLD
+    except (TypeError, ValueError):
+        print(f"[occ] OCC_SEMANTIC_THRESHOLD={raw!r} 非法，回退默认阈值 {SEMANTIC_DEFAULT_THRESHOLD}",
+              file=sys.stderr)
+        return SEMANTIC_DEFAULT_THRESHOLD
+
+
+def _linear_head_available() -> bool:
+    """线性头权重是否随仓库发布（没有就退回锚点层，新用户零配置也能跑）。"""
+    try:
+        from linear_polarity import DEFAULT_HEAD_PATH  # noqa: PLC0415
+        return DEFAULT_HEAD_PATH.exists()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def get_semantic_layer():
-    """返回全局语义层单例；未安装 fastembed / 已关闭 → None（纯关键词）。"""
+    """返回全局语义层单例（线程安全）；未安装 fastembed / 已关闭 → None（纯关键词）。"""
     global _semantic_layer, _semantic_layer_initialized
-    if _semantic_layer_initialized:
-        if _semantic_layer is None or _semantic_layer.state == "unavailable":
+    with _semantic_lock:
+        if _semantic_layer_initialized:
+            if _semantic_layer is None or _semantic_layer.state == "unavailable":
+                return None
+            return _semantic_layer
+        _semantic_layer_initialized = True
+        if SemanticPolarity is None or build_vocabulary is None:
+            print("[occ] 语义层模块不可用，纯关键词模式", file=sys.stderr)
             return None
+        if not semantic_enabled():
+            return None
+        backend = (os.environ.get("OCC_SEMANTIC_BACKEND") or "auto").strip().lower()
+        use_linear = backend == "linear" or (backend == "auto" and _linear_head_available())
+        try:
+            if use_linear:
+                from linear_polarity import LinearPolarity  # noqa: PLC0415
+                # 线性头的阈值是 softmax 置信度（0~1），默认用权重里标定好的值；
+                # 只有用户显式设了 OCC_SEMANTIC_THRESHOLD 才覆盖。
+                raw = os.environ.get("OCC_SEMANTIC_THRESHOLD")
+                _semantic_layer = LinearPolarity(threshold=_env_threshold() if raw else None)
+            else:
+                _semantic_layer = SemanticPolarity(
+                    build_vocabulary(include_anchors=True),
+                    threshold=_env_threshold())
+        except Exception as exc:  # noqa: BLE001 — 装配失败同样只降级，不冒泡
+            print(f"[occ] 语义层装配失败（{exc}），纯关键词模式", file=sys.stderr)
+            _semantic_layer = None
         return _semantic_layer
-    _semantic_layer_initialized = True
-    if SemanticPolarity is None or build_vocabulary is None:
-        print("[occ] 语义层模块不可用，纯关键词模式", file=sys.stderr)
-        return None
-    if not semantic_enabled():
-        return None
-    threshold = float(os.environ.get("OCC_SEMANTIC_THRESHOLD", SEMANTIC_DEFAULT_THRESHOLD))
-    _semantic_layer = SemanticPolarity(
-        build_vocabulary(include_anchors=True),
-        threshold=threshold)
-    return _semantic_layer
 
 
 def reset_semantic_layer():
     """重置单例（配置变更/测试用）。"""
     global _semantic_layer, _semantic_layer_initialized
-    _semantic_layer = None
-    _semantic_layer_initialized = False
+    with _semantic_lock:
+        _semantic_layer = None
+        _semantic_layer_initialized = False
 
 
 # ============================================================
@@ -523,12 +640,17 @@ class EmotionEngine:
 
 def _fmt_polarity(result):
     """把判定结果压成一行可读文本（演示/调试用）。"""
+    if result.detail.get("sarcasm_blocked"):
+        return " 0.00（反讽构式拦截）"
     if result.layer == "semantic" and result.hit is not None:
-        tag = "共情" if result.hit.is_compassion else "语义"
+        tag = "共情" if result.is_compassion else "语义"
         return f"{result.polarity:+.2f}（{tag}层←『{result.hit.entry}』{result.hit.similarity:.2f}）"
     if result.layer == "keyword":
-        tag = "关键词" + ("·中和" if result.detail.get("neutralized") else "")
-        return f"{result.polarity:+.2f}（{tag}层）"
+        if result.detail.get("neutralized"):
+            return " 0.00（关键词层·任务语境中和）"
+        if result.is_compassion:
+            return f"{result.polarity:+.2f}（关键词层·共情）"
+        return f"{result.polarity:+.2f}（关键词层）"
     if result.detail.get("neutralized"):
         return " 0.00（关键词层·任务语境中和）"
     if result.is_compassion:
@@ -541,29 +663,30 @@ def _fmt_polarity(result):
 # ============================================================
 
 DEMO_LINES = [
-    ("你好呀", "打招呼"),
-    ("你真棒，做得好！", "夸奖"),
-    ("今天天气不错呢", "中性闲聊"),
+    ("在吗，忙不忙", "打招呼"),
+    ("这次多亏了你，不然我真搞不定", "夸奖"),
+    ("明天几点开会", "中性闲聊"),
     ("期待你明天带我去玩！", "建立希望"),
     ("我有点担心事情会搞砸", "表达担忧"),
     ("哼，你真讨厌，我不想理你了", "生气/凶"),
     ("对不起，我说错话了", "道歉"),
     ("明天带你去玩，说好了！", "希望兑现"),
-    ("我有点顶不住了", "表露困境（语义层共情）"),
-    ("你让我很心寒", "换个措辞的凶（语义层）"),
+    ("最近天天加班，整个人快散架了", "表露困境（语义层共情）"),
+    ("真是白信任你一回，彻底寒了心", "换个措辞的凶（语义层）"),
 ]
 
-# --compare 用：同一句话分别走纯关键词 / 双层，直观看到语义层补上了什么
+# --compare 用：同一句话分别走纯关键词 / 双层，直观看到语义层补上了什么。
+# 全部取自 tests/ood_cases.json（与 ANCHORS 零原句重叠），不再拿锚点原句自测。
 COMPARE_LINES = [
-    "你真讨厌，我不想理你了",     # 关键词层直接命中
-    "你让我很心寒",               # 关键词层 0 → 语义层负面
-    "你搁这儿糊弄我呢",           # 关键词层 0 → 语义层负面
-    "一点用都没有",               # 关键词层 0 → 语义层负面
-    "我有点顶不住了",             # 关键词层 0 → 语义层共情（不罚好感）
-    "可算是弄好了",               # 关键词层 0 → 语义层正面
-    "Python 报错了端口连不上，这垃圾服务又不稳定",   # 关键词层负面 → 任务语境中和
-    "今天天气不错呢",             # 两层都认得出（关键词优先）
-    "你好呀",                     # 两层都不触发
+    "你真讨厌，我不想理你了",       # 关键词层直接命中
+    "真是白信任你一回，彻底寒了心", # 关键词层 0 → 语义层负面
+    "别在这儿应付差事了行不行",     # 关键词层命中「不行」→ 负面（快速通道）
+    "跟你聊天真舒服",               # 关键词层 0 → 语义层正面
+    "最近天天加班，整个人快散架了", # 关键词层 0 → 语义层共情（不罚好感）
+    "我真是太笨了，这点小事都能搞砸", # 自贬重路由：负向 VA，好感不罚
+    "我可真是谢谢你了啊",           # 反讽构式拦截，不许加好感
+    "Docker 容器一直 OOM 崩溃，这破镜像真坑",  # 技术任务语境中和
+    "这个配置项一般写在哪",         # 两层都不触发（中性）
 ]
 
 
