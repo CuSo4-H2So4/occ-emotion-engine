@@ -118,12 +118,15 @@ class SemanticPolarity:
         if set(vocabulary) != set(CLASSES):
             raise ValueError(f"vocabulary 必须恰好包含四类: {CLASSES}")
         self.vocabulary = {k: [str(x).strip() for x in v if str(x).strip()] for k, v in vocabulary.items()}
+        # 空类校验：空类别会让 _normalize 抛 AxisError、score 抛 ValueError（边界崩溃）
+        empty_classes = [cls for cls in CLASSES if not self.vocabulary[cls]]
+        if empty_classes:
+            raise ValueError(f"vocabulary 存在空类别: {empty_classes}")
         self.enabled = enabled
         self.threshold = float(threshold)
-        self.margin = float(margin)
+        self.margin = float(margin)      # 曾经被下面的 self.margin = margin 覆盖成字符串
         self.model_name = model
-        self.margin = margin
-        self.max_chars = max_chars
+        self.max_chars = int(max_chars)
         # 模型缓存目录（fastembed 的 cache_dir）：默认 ~/.cache/fastembed，
         # 可被 FASTEMBED_CACHE_PATH / OCC_SEMANTIC_MODEL_CACHE 覆盖
         self._model_cache_dir = (
@@ -194,7 +197,9 @@ class SemanticPolarity:
             raise RuntimeError(f"依赖缺失（pip install fastembed）: {exc}") from exc
 
         self._np = np
-        os.environ.setdefault("HF_HUB_OFFLINE", "1")   # 离线优先；模型已在缓存时不碰网络
+        # 不再 setdefault("HF_HUB_OFFLINE", "1")：那会污染同进程其它 HuggingFace 消费者，
+        # 并让首次安装、本地尚无模型缓存的新用户第一次运行必然失败（永久降级）。
+        # 需要离线时由用户显式 export HF_HUB_OFFLINE=1，fastembed 会命中本地缓存。
         self._model = TextEmbedding(self.model_name, cache_dir=self._model_cache_dir)
 
         cached = self._load_vector_cache()
@@ -209,8 +214,10 @@ class SemanticPolarity:
         self._save_vector_cache(vecs)
 
     def _normalize(self, mat: Any) -> Any:
-        """行向量 L2 归一化（零向量防除零）→ 余弦相似度即点积。"""
+        """行向量 L2 归一化（零向量防除零）→ 余弦相似度即点积。空矩阵原样返回。"""
         np = self._np
+        if getattr(mat, "shape", (0,))[0] == 0:
+            return mat
         return mat / (np.linalg.norm(mat, axis=1, keepdims=True) + 1e-12)
 
     def _cache_key(self) -> str:
@@ -254,6 +261,8 @@ class SemanticPolarity:
 
     阈值边界：best <= threshold 不命中（恰好等于阈值也不算），best > threshold 才命中；
     另外胜出类要比次高类高出 margin，防止「你好呀」被夸奖类吸走。
+    并发：每类的 (max_sim, best_idx) 在锁内一次算完；锁外只做纯数值比较与构造，
+    不再二次访问 self._vectors（否则 disable()/降级把 _vectors 置 None 时会 TypeError）。
     """
         if not isinstance(text, str) or not self._ensure_ready():
             return None
@@ -263,17 +272,26 @@ class SemanticPolarity:
             return None
         try:
             with self._lock:
-                if self._state != "ready":   # 等锁期间被别的线程降级了
+                if self._state != "ready" or self._vectors is None:   # 等锁期间被降级
                     return None
                 q = self._embed_query(text)
-                sims = {cls: float((self._vectors[cls] @ q).max()) for cls in CLASSES}
+                best_per_cls = {}
+                for cls in CLASSES:
+                    vectors = self._vectors.get(cls)
+                    if vectors is None or vectors.shape[0] == 0:      # 空类不参与竞争
+                        continue
+                    scores = vectors @ q
+                    idx = int(scores.argmax())
+                    best_per_cls[cls] = (float(scores[idx]), idx)
         except Exception as exc:  # noqa: BLE001 — 推理故障 → 降级，不冒泡
             with self._lock:
                 self._mark_unavailable(f"推理失败 {type(exc).__name__}: {exc}")
             return None
 
-        ranked = sorted(sims.items(), key=lambda kv: -kv[1])
-        (label, best), (_, second) = ranked[0], ranked[1]
+        if len(best_per_cls) < 2:      # 只剩一个可用类别，无从比较，保守不判
+            return None
+        ranked = sorted(best_per_cls.items(), key=lambda kv: -kv[1][0])
+        (label, (best, best_idx)), (_, (second, _)) = ranked[0], ranked[1]
         # 阈值边界：恰好等于阈值不算命中；胜出类还要领先次高类 margin
         if best <= self.threshold or best - second < self.margin:
             return None
@@ -282,7 +300,7 @@ class SemanticPolarity:
         polarity = {"positive": 1.0, "negative": -1.0, "compassion": -1.0}[label]
         # 强度随相似度线性抬升：刚过阈值 ≈ 0.5，完全一致 = 1.0
         polarity *= 0.5 + 0.5 * (best - self.threshold) / max(1e-6, 1.0 - self.threshold)
-        entry = self.vocabulary[label][int((self._vectors[label] @ q).argmax())]
+        entry = self.vocabulary[label][best_idx]
         return SemanticHit(label=label, polarity=polarity, similarity=best, entry=entry)
 
 
