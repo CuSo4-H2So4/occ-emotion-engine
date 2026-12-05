@@ -79,13 +79,15 @@ def _clauses(text: str, min_len: int = 3) -> list:
 
 def _clause_overlap(a_texts, b_texts, min_len: int = 3) -> list:
     """两组文本的子句级重叠：a 的子句 ⊂ b 的原句/子句，或反过来。返回 [(b 句, a 子句), ...]。"""
-    bad = []
+    bad, seen = [], set()
     for b in b_texts:
         b_clauses = _clauses(b, min_len)
         for a in a_texts:
             for ca in _clauses(a, min_len):
                 if ca in b or any(cb in ca for cb in b_clauses):
-                    bad.append((b, ca))
+                    if (b, ca) not in seen:          # 训练语料同一子句有几十个扩写变体，只记一次
+                        seen.add((b, ca))
+                        bad.append((b, ca))
                     break
     return bad
 
