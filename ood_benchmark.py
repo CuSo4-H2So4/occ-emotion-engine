@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import sys
 import time
@@ -34,6 +35,9 @@ import occ_engine_demo as E  # noqa: E402
 from semantic_polarity import ANCHORS  # noqa: E402
 
 CASES_PATH = Path(__file__).resolve().parent / "tests" / "ood_cases.json"
+# v3 留出集（2026-12-05 重切）：v2 在 12-04 的修复中被反复做过错误分析，不再是干净留出集。
+HOLDOUT_PATH = Path(__file__).resolve().parent / "tests" / "ood_holdout.json"
+DATASETS = {"regression": CASES_PATH, "holdout": HOLDOUT_PATH}
 LABELS = ("positive", "negative", "compassion", "neutral")
 
 
@@ -63,6 +67,49 @@ def training_overlaps(cases: List[Dict[str, str]]) -> List[tuple]:
         return []
     texts, _labels, _groups = T._corpus()
     return T.corpus_leaks(texts, [c["text"] for c in cases])
+
+
+_CLAUSE_SPLIT = re.compile(r"[，,。！？!?；;、\s]+")
+
+
+def _clauses(text: str, min_len: int = 3) -> list:
+    """按标点/空白切子句；短于 min_len 的碎片（「你」「好」）不参与重叠判定。"""
+    return [c for c in _CLAUSE_SPLIT.split(text or "") if len(c) >= min_len]
+
+
+def _clause_overlap(a_texts, b_texts, min_len: int = 3) -> list:
+    """两组文本的子句级重叠：a 的子句 ⊂ b 的原句/子句，或反过来。返回 [(b 句, a 子句), ...]。"""
+    bad = []
+    for b in b_texts:
+        b_clauses = _clauses(b, min_len)
+        for a in a_texts:
+            for ca in _clauses(a, min_len):
+                if ca in b or any(cb in ca for cb in b_clauses):
+                    bad.append((b, ca))
+                    break
+    return bad
+
+
+def strict_overlaps(cases: List[Dict[str, str]]) -> Dict[str, list]:
+    """v3 留出集的三道泄露校验（全部子句级）。三个列表都为空才算零泄露。
+
+    anchors    与 semantic_polarity.ANCHORS 的子句重叠（v2 只查原句，漏了 5 句子句重叠）
+    training   与线性头训练语料的子句重叠：合成语料（种子 × 扩写前后缀）逐句切子句
+    regression 与 v2 回归集的长子串重叠（留出集必须是没被看过的新句子）
+    """
+    texts = [c["text"] for c in cases]
+    anchor_texts = [a for cls in ANCHORS for a in ANCHORS[cls]]
+    out = {"anchors": _clause_overlap(anchor_texts, texts), "training": [], "regression": []}
+    try:
+        import train_linear_head as T  # noqa: PLC0415
+        corpus, _labels, _groups = T._corpus()
+        out["training"] = _clause_overlap(corpus, texts)
+    except ImportError:                # 没有 numpy 的环境跑不了训练脚本
+        out["training"] = []
+    if CASES_PATH.exists():
+        out["regression"] = _clause_overlap([c["text"] for c in load_cases(CASES_PATH)], texts,
+                                            min_len=5)
+    return out
 
 
 def predicted_label(result) -> str:
@@ -160,19 +207,27 @@ def build_analyze(backend: str):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", default="anchors", choices=("anchors", "linear", "keyword"))
+    ap.add_argument("--dataset", default="regression", choices=tuple(DATASETS),
+                    help="regression=v2 的 164 句（被看过，回归下限）；holdout=v3 的 164 句（干净留出集）")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--show-errors", action="store_true")
     args = ap.parse_args(argv)
 
-    cases = load_cases()
+    cases = load_cases(DATASETS[args.dataset])
     overlaps = anchor_overlaps(cases)
     if overlaps:
         raise SystemExit(f"OOD 集与 ANCHORS 重叠（数据泄露）: {overlaps[:5]}")
     train_leaks = training_overlaps(cases)
     if train_leaks:
         raise SystemExit(f"OOD 集与线性头训练语料重叠（数据泄露）: {train_leaks[:5]}")
+    if args.dataset == "holdout":
+        strict = strict_overlaps(cases)
+        for name, leaks in strict.items():
+            if leaks:
+                raise SystemExit(f"留出集与 {name} 子句级重叠（数据泄露）: {leaks[:5]}")
     analyze = build_analyze(args.backend)
-    title = "关键词层（第一层）" if args.backend == "keyword" else f"双层判定 · 语义层={args.backend}"
+    title = f"数据集={args.dataset}"          # _fmt 会追加（n=…）
+    title += " 关键词层（第一层）" if args.backend == "keyword" else f" 双层判定 · 语义层={args.backend}"
     report = evaluate(analyze, cases)
     if args.json:
         print(json.dumps({k: v for k, v in report.items() if k != "rows"},

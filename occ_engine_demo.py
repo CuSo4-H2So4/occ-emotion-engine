@@ -544,6 +544,39 @@ def _is_compassion_text(text: str) -> bool:
     return any(pattern.search(t) for _k, pattern in _COMPASSION_PATTERNS)
 
 
+_CLAUSE_SPLIT_RE = re.compile(r"[，,。！？!?；;、\n]+")
+
+
+def _ai_reproach_with_compassion(text: str, polarity: float, semantic=None) -> bool:
+    """共情词与对 AI 的指责同句共存时，这句到底是不是真指责（2026-12-05 P0-3 补丁）。
+
+    共情不罚只该保护「主人倾诉自己的难处」。「我好累，你还在敷衍我」「我难过死了，你就是个
+    废物」这类句子里有指向 AI 的指责，负极性不能被同句的共情词吞掉——否则越骂越不扣分。
+
+    判据（只在「负极性 + 含共情词 + 句中有『你』」时才进来；没有『你』就不可能指向 AI）：
+      1. 某个子句含「你」，且把共情词摘掉后关键词层仍判负（≤ -0.5）→ 真指责（语义层会被
+         共情词带偏成 compassion，词面反而可靠；按子句看是为了不把「我被领导骂了，你安慰
+         安慰我」里的「骂」算到 AI 头上）；
+      2. 语义层判 negative → 真指责（「你把我弄哭了」：词面只剩共情词，只有语义层看得出
+         主语是「你」）；semantic=False / 不可用时跳过这一条。
+      两条取并集。轻微纠正词（「你是不是嫌我烦」-0.24）不算。
+    """
+    t = text or ""
+    if polarity >= 0 or "你" not in t:
+        return False
+    stripped = t.lower()
+    for k in sorted(COMPASSION_KEYWORDS, key=len, reverse=True):   # 长词先摘，防「忙不过来」只摘掉一部分
+        stripped = stripped.replace(k, " ")
+    for clause in _CLAUSE_SPLIT_RE.split(stripped):
+        if "你" in clause and keyword_polarity(clause)[0] <= -0.5:
+            return True
+    if semantic is False:
+        return False
+    layer = get_semantic_layer() if semantic is None else semantic
+    hit = layer.score(t) if layer is not None else None
+    return hit is not None and hit.label == "negative"
+
+
 def analyze_polarity(text, semantic=None):
     """双层判定：① 关键词快速通道；② 语义层兜底（关键词零命中或仅命中共情/中和时）。
 
@@ -566,6 +599,12 @@ def analyze_polarity(text, semantic=None):
     if SARCASM_RE.search(text):
         detail["sarcasm_blocked"] = True
         return PolarityResult(0.0, "none", None, False, detail)
+
+    # 共情词与对 AI 的指责同句 → 不算共情场景：负极性照记、好感照扣（2026-12-05 P0-3）
+    if is_compassion and score < 0 and not is_self_dep:
+        if _ai_reproach_with_compassion(text, score, semantic):
+            detail["compassion_revoked"] = True
+            is_compassion = False
 
     if score != 0.0 or detail["neutralized"]:
         # 自贬句若第一层判负 → 重路由为共情（VA 走负，好感不罚）
@@ -590,6 +629,11 @@ def analyze_polarity(text, semantic=None):
             return PolarityResult(0.0, "none", None, False, detail)
         # 自贬句语义层若误判 negative，也强制转 compassion，且不扣好感
         final_compassion = hit.is_compassion or is_compassion
+        if final_compassion and hit.label == "negative" and not is_self_dep:
+            # 关键词层零命中、语义层却判 negative 且句中有「你」→ 是指责不是倾诉
+            if "你" in text:
+                detail["compassion_revoked"] = True
+                final_compassion = False
         return PolarityResult(hit.polarity, "semantic", hit, final_compassion, detail)
 
     # 仅命中共情关键词（«我好累»、«压力好大»）而语义层未命中：
