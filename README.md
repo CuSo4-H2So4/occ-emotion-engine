@@ -380,12 +380,51 @@ affection < 45 且本轮真实负向       → attachment −= 0.025   # 双向�
 
 ---
 
+## 情绪归属（attribution，v0.4.0 Phase 1）
+
+> Phase 1 = 止血 + 兼容底座。设计定案：《OCC 情感引擎「情绪归属」大修 · Neon 评审与 v0.4.0 执行方案》。
+> Phase 2（归属留出集验收 + System Prompt 启用第 5 段）**尚未开始**，本节不声称任何归属准确率指标。
+
+OCC 原典的事件评价有两个维度：Desirability（事件对**评价者自己**的好坏 → joy/distress）与
+Desirability-for-Other（事件落在**别人**头上 → happy-for/pity）。旧实现只有前者，于是主人一句
+「我好难过」被记成「主人在给我脸色看」——方向整个反了。Phase 1 把归属立成一等公民：
+
+| target | 语义 | Affection | Attachment | VA | needs_comfort |
+|---|---|---|---|---|---|
+| `self` | 指向琉璃受损/受赞 | 现行非对称奖惩 | 现行 | 现行 | 不触发 |
+| `other` | 主人自身受苦/倾诉 | 严格 ±0 | 不动 | 担忧区（V 略负、A 中低） | 置位（TTL 2 轮 / 20 分钟） |
+| `world` | 第三方/环境/技术故障 | 严格 ±0 | 不动 | 轻微同调 | 不触发 |
+| `mixed` | 主人受苦 + 迁怒琉璃 | 负向半折 | 不降（脆弱期豁免） | 担忧 + 轻委屈 | 置位 |
+
+- **协议兼容**：`[[occ|类别|强度|自信度|归属]]` 尾部追加可选第 5 段；4 段按缺省表补齐
+  （pos/neg→self、compassion→other、play/neutral→world）；非法归属静默回退；play 守卫 > 归属。
+- **静态层四条硬拦截**（`static_attribution`，自评缺失时兜底；原则：宁可降级 world/neutral，绝不把骂 AI 判成 other 去尬安慰）：
+  ① AI 产出锚词（回答/回复/答非所问/听不懂/敷衍/乱说/又错/又忘/帮不上）→ 强制 self，同句有明确困境词 → mixed；
+  ② 技术词 ≥2 或环境词（老板/同事/甲方/天气/堵车/快递/下雨）→ world；
+  ③ 自身困境白名单 + 第一人称 → other，「你」紧跟指控框架 → mixed（放行「你能陪陪我吗」）；
+  ④ 其余置信不足 → world/neutral。
+- **两阶段延迟加分**（`ComfortState`）：倾诉轮 affection 严格 ±0；只有主人下一轮给出真实正向反馈（pos）才由正常 pos 通道加分，
+  并对 needs_comfort 激活后的首次 pos 乘 1.2x（30 分钟冷却、每日上限 2 次）。光卖惨不领情一分刷不到。
+- **引擎接线**：`EmotionEngine.process(text, target=None)`——不传归属走静态四规则；Tier-3 调用方可把解析出的第 5 段直接传入。
+  `pid_feedback(..., target=)` 负责记账分叉。传入 `target` 的默认行为与旧版逐位一致（`self`）。
+- **两处解释性细化**（与方案字面的差异，均为可一行切回的常量）：规则 1 与规则 2 撞车时（技术词 ≥2 且含 AI 锚词），
+  句中有「你」→ self，无「你」的纯排障 → world；环境词与困境白名单词同句（「被老板骂了，好委屈」）判 other
+  （`ENV_WORDS_BLOCK_HARDSHIP=True` 切回字面规则）。正向极性一律记 self（环境词不吞夸奖）。
+
+```python
+from occ_attribution import ComfortState, resolve_target, static_attribution
+resolve_target("compassion", None)              # 'other'（4 段缺省）
+resolve_target("play", "other")                 # 'world'（play 守卫 > 归属）
+static_attribution("我好累，你是不是没看我的问题", -0.24)[0]   # 'mixed'
+```
+
 ## 仓库结构
 
 ```
 occ-emotion-engine/
 ├── occ_engine_demo.py            # 主实现 + 演示（纯标准库，语义层可选）
 ├── bge_encoder.py                # 无状态 bge 编码器（模型懒加载 / 推理锁 / embed）
+├── occ_attribution.py            # 情绪归属（v0.4.0 Phase 1）：4/5 段标记兼容 + 静态四规则 + needs_comfort 状态机
 ├── semantic_polarity.py          # 语义层②：锚点最近邻（组合 BgeEncoder）
 ├── linear_polarity.py            # 语义层③：bge 向量 + softmax 线性头（组合 BgeEncoder，默认）
 ├── occ_linear_head.npz           # 线性头权重（5×512 + b + 温度 T，13KB）
@@ -398,6 +437,8 @@ occ-emotion-engine/
 │   ├── test_v2_release.py        # 29 条（脏权重/边界/编码器解耦/正向召回/tanh 梯度/校准）
 │   ├── test_p0_20261205.py       # 13 条（P0：score() 锁作用域 AST + chaos、共情词不吞指责）
 │   ├── test_ood_holdout.py       # 13 条（v3 干净留出集：子句级三道泄露闸 + 预注册下限）
+│   ├── test_play_negative.py     # 5 条（调情式负面守卫）
+│   ├── test_attribution.py       # 32 条（情绪归属：协议兼容/静态四规则/记账分叉/comfort TTL/1.2x 奖励 CD+日上限）
 │   ├── ood_cases.json            # v2 回归集 164 句（被看过，只当回归下限）
 │   └── ood_holdout.json          # v3 留出集 164 句（2026-12-05 重切，子句级零泄露）
 ├── LICENSE                       # MIT
@@ -423,7 +464,7 @@ occ-emotion-engine/
 python3 -m unittest discover -s tests -v
 ```
 
-- **140 通过 + 3 xfail**（44 旧 + 24 评审回归 + 13 OOD + 29 V2 发布回归 + 13 P0-1205 + 13 v3 留出集），另有 72 个子用例；
+- **172 通过 + 3 xfail**（44 旧 + 24 评审回归 + 13 OOD + 29 V2 发布回归 + 13 P0-1205 + 13 v3 留出集 + 5 play 守卫 + 32 情绪归属），另有 105 个子用例；
   3 个 xfail 是 v3 留出集上**未达到的预注册下限**（已知差距，不是通过，见「v3 干净留出集」）
 - 覆盖：同义改写命中、离线降级（开关/模型缺失/依赖缺失/推理异常，日志只打一次）、阈值边界、引擎接线、本体同步；
   评审回归：锁外竞态、空类崩溃、margin 笔误、`HF_HUB_OFFLINE` 污染、非法阈值回退、单例线程安全、共情吞极性、自贬重路由、反讽拦截、伪否定白名单、单字误伤；

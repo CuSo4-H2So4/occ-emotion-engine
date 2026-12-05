@@ -43,6 +43,25 @@ except ImportError:  # pragma: no cover - 取决于运行环境
     SemanticPolarity = None
     build_vocabulary = None
 
+# 情绪归属（v0.4.0 Phase 1，纯标准库）：target ∈ {self, other, world, mixed}、
+# 静态层四条硬拦截、带 TTL 的 needs_comfort 状态机（见 occ_attribution.py）
+try:
+    from occ_attribution import (  # type: ignore
+        MIXED_PENALTY_FACTOR,
+        VA_BY_TARGET,
+        ComfortState,
+        is_tech_task,
+        resolve_target,
+        static_attribution,
+    )
+except ImportError:  # pragma: no cover - 单文件被拷走时退回无归属
+    MIXED_PENALTY_FACTOR = 0.5
+    VA_BY_TARGET = {}
+    ComfortState = None
+    is_tech_task = None
+    resolve_target = None
+    static_attribution = None
+
 
 # ============================================================
 # 1. 变量系统（单向依赖链：慢 → 快 → 即时）
@@ -243,10 +262,19 @@ def negative_penalty(polarity, d_term, valence_effect):
     return _AFFECTION_MAX_DELTA * math.tanh(_NEG_TANH_GAIN * ratio) / math.tanh(_NEG_TANH_GAIN)
 
 
-def pid_feedback(state, polarity, valence_effect, compassion=False):
-    """PID 简化式 + 非对称反馈（负向放大 ×1.5，tanh 软限幅到 −2.0）"""
+def pid_feedback(state, polarity, valence_effect, compassion=False, target="self"):
+    """PID 简化式 + 非对称反馈（负向放大 ×1.5，tanh 软限幅到 −2.0）
+
+    情绪归属 ``target``（v0.4.0 Phase 1，Neon 方案 §2.1 记账表）：
+      self   指向琉璃受损/受赞 → 现行非对称奖惩（默认值，行为与旧版完全一致）
+      other  主人自身受苦/倾诉 → 好感严格 ±0、依恋不动
+      world  第三方/环境/技术故障 → 用户极性项 ±0（引擎自身情感标签项照旧）
+      mixed  主人受苦 + 迁怒琉璃 → 负向半折、依恋不降（脆弱期豁免）
+    """
     Kp, Ki, Kd = _KP, _KI, _KD
     u = polarity
+    if target in ("other", "world"):
+        u = 0.0                      # 负面不落在琉璃头上：用户极性项不进 PID
     # 积分项（演示简化：本回合不累积历史，实际场景可累计长期偏差）
     integral = 0.0
     d_term = u - state.last_u
@@ -254,18 +282,24 @@ def pid_feedback(state, polarity, valence_effect, compassion=False):
     # 是对主人的关心，不伤好感度；只有"对主人的反感"（生气/不满/厌恶）才扣。
     if compassion and valence_effect < 0:
         valence_effect = 0.0
+    if target == "other":
+        valence_effect = 0.0         # other：严格 ±0（堵「卖惨刷分」）
     delta = Kp * u * 0.4 + Ki * integral + Kd * d_term * 0.02 + valence_effect
     # 非对称：负向放大 1.5 倍 + tanh 软限幅（见 negative_penalty）
     if delta < 0:
         delta = -negative_penalty(u, d_term, valence_effect)
+        if target == "mixed":
+            delta *= MIXED_PENALTY_FACTOR     # 半折轻罚
     delta = max(-_AFFECTION_MAX_DELTA, min(_AFFECTION_MAX_DELTA, delta))
+    if target == "other":
+        delta = 0.0
     state.last_u = u
     state.affection = max(-100, min(100, state.affection + delta))
     # 依恋度双向漂移（慢变量）
     #   ↑ 好感度持续高位 → 缓慢上升
     #   ↓ 只在「真实负向」(u < -0.2 且不是共情场景) 且好感度低位时才下降，幅度减半
     #   中性/任务轮：依恋完全不动——依恋是日级关系基底，不该被每轮低好感抽血
-    real_negative = u < -0.2 and not compassion
+    real_negative = u < -0.2 and not compassion and target == "self"
     if state.affection > 55:
         state.attachment = min(100, state.attachment + 0.05)
     elif state.affection < 45 and real_negative:
@@ -735,9 +769,16 @@ class EmotionEngine:
         self.character = character_name
         self.semantic = semantic
         self.last_polarity = None      # 上一轮的 PolarityResult（调试/可视化用）
+        self.last_target = "world"     # 上一轮的情绪归属（调试/可视化用）
+        self.comfort = ComfortState() if ComfortState is not None else None   # needs_comfort
 
-    def process(self, user_text):
-        """处理用户输入，返回 (情感标签, 行为描述, 状态摘要)"""
+    def process(self, user_text, target=None, advance_comfort=True):
+        """处理用户输入，返回 (情感标签, 行为描述, 状态摘要)
+
+        target        情绪归属 self|other|world|mixed；None → 静态层四条硬拦截兜底。
+                      Tier-3 自评（如 occ-persistence 的 [[occ|…|归属]] 标记）由调用方解析后传入。
+        advance_comfort  是否推进 needs_comfort 状态机（冒泡唤醒等非主人本人消息传 False）。
+        """
         st = self.state
 
         # 1. 双层极性判定 → 事件评价输入
@@ -748,6 +789,20 @@ class EmotionEngine:
         # 共情场景：主人表露自身困境（难过/累/顶不住…）→ 共情不罚——
         # 负面情绪是对主人的关心，不扣好感（下面第 5 步把 PID 输入钳到 ≥0）
         is_compassion = result.is_compassion
+
+        # 1.5 情绪归属：self / other / world / mixed（见 occ_attribution.static_attribution）
+        if target is None:
+            target, category = static_attribution(
+                user_text, polarity,
+                play=bool(result.detail.get("play_negative")),
+                compassion=is_compassion,
+                reproach=bool(result.detail.get("compassion_revoked")),
+            )
+        else:
+            category = ("pos" if polarity > 0 else "neg" if polarity < 0 else "neutral")
+            if result.detail.get("play_negative"):
+                target, category = "world", "play"
+        self.last_target = target
 
         # 2. 三层评价（演示：按输入关键词触发不同评价类型）
         if any(k in user_text for k in ["期待", "希望", "答应", "说好"]):
@@ -774,6 +829,11 @@ class EmotionEngine:
             va = (va[0], va[1] * 0.3)
         st.valence = max(-1.0, min(1.0, st.valence + va[0]))
         st.arousal = max(0.0, min(1.0, st.arousal + va[1]))
+        if target in VA_BY_TARGET:
+            # 主人受苦 → 担忧区（V 略负、A 中低）；倾诉 + 迁怒 → 担忧 + 轻委屈
+            worry_v, worry_a = VA_BY_TARGET[target]
+            st.valence = max(-1.0, min(1.0, st.valence + 0.3 * (worry_v - st.valence)))
+            st.arousal = max(0.0, min(1.0, st.arousal + 0.3 * (worry_a - st.arousal)))
         st.decay(0.5)  # 模拟 30 秒衰减
 
         # 4. 解析时序事件
@@ -786,9 +846,16 @@ class EmotionEngine:
                 st.valence = max(-1.0, min(1.0, st.valence + va2[0]))
                 st.arousal = max(0.0, min(1.0, st.arousal + va2[1]))
 
-        # 5. PID 反馈（有升有降；共情场景不罚：极性输入钳到 ≥0）
+        # 5. PID 反馈（有升有降；共情场景不罚：极性输入钳到 ≥0；归属分叉见 pid_feedback）
+        # 安慰成功奖励：needs_comfort 生效后的首次 pos ×1.2（30 分钟 CD、日上限 2 次）
+        reward = 1.0
+        if self.comfort is not None and advance_comfort:
+            reward = self.comfort.on_turn_end(category, target, is_tech=is_tech_task(user_text))
+        before = st.affection
         pid_feedback(st, max(polarity, 0.0) if is_compassion else polarity,
-                     va[0] * 0.8, compassion=is_compassion)
+                     va[0] * 0.8, compassion=is_compassion, target=target)
+        if reward > 1.0 and st.affection > before:
+            st.affection = min(100.0, st.affection + (reward - 1.0) * (st.affection - before))
 
         # 6. 行为仲裁
         labels, behavior, intimacy = arbitrate(st)
